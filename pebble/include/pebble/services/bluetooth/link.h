@@ -15,7 +15,7 @@
 /**
  * @defgroup services_bluetooth_link Link
  * @ingroup services_bluetooth
- * @brief The connection of the watch: there is one at most, to a central.
+ * @brief The connections of the watch: up to max_phones centrals, one of them primary.
  *
  * The link becomes the gateway's once it is encrypted and its peer is bonded: only then are the
  * services of the phone used. That, and the loss of it, is told to the gateway service; any
@@ -48,6 +48,15 @@ uint16_t bt_link_get_conn_handle(void);
 
 /** @brief Tell whether a central is connected. */
 bool bt_link_is_connected(void);
+
+/** @brief How many centrals are connected. */
+uint8_t bt_link_num_connections(void);
+
+/** @brief Tell whether the max_phones connection limit is reached. */
+bool bt_link_is_max_connections_reached(void);
+
+/** @brief Disconnect secondary connections beyond the max_phones limit. */
+void bt_link_enforce_max_connections(void);
 
 /**
  * @brief Tell whether a bonded peer is the one connected.

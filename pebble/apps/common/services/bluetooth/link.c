@@ -7,9 +7,11 @@
 #include <pbl/bluetooth/bond.h>
 #include <pbl/bluetooth/clients/gap.h>
 #include <pbl/bluetooth/gap.h>
+#include <pbl/bluetooth/max_phones.h>
 #include <pbl/kernel/mutex.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
+#include <pbl/util/size.h>
 
 #include <host/ble_gap.h>
 #include <host/ble_hs.h>
@@ -17,12 +19,15 @@
 #include <pebble/services/bluetooth/bonding.h>
 #include <pebble/services/bluetooth/gateway.h>
 #include <pebble/services/bluetooth/link.h>
+#include <syscfg/syscfg.h>
 
 PBL_LOG_MODULE_DECLARE(service_bluetooth, CONFIG_SERVICE_BLUETOOTH_LOG_LEVEL);
 
 static PBL_MUTEX_DEFINE(s_lock);
 static struct ble_gap_event_listener s_listener;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static uint16_t s_conn_handles[MYNEWT_VAL(BLE_MAX_CONNECTIONS)];
+static uint8_t s_num_connections;
 static bool s_is_gateway;
 static char s_peer_name[PBL_BT_DEVICE_NAME_BUFFER_SIZE];
 
@@ -110,9 +115,14 @@ static void prv_handle_connect(const struct ble_gap_event *event) {
                desc.conn_itvl, desc.conn_latency, desc.supervision_timeout);
 
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  s_conn_handle = desc.conn_handle;
-  s_is_gateway = false;
-  s_peer_name[0] = '\0';
+  if (s_num_connections < PBL_ARRAY_SIZE(s_conn_handles)) {
+    s_conn_handles[s_num_connections++] = desc.conn_handle;
+  }
+  if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+    s_conn_handle = desc.conn_handle;
+    s_is_gateway = false;
+    s_peer_name[0] = '\0';
+  }
   pbl_mutex_unlock(&s_lock);
 
   prv_start_interval_timers(&desc);
@@ -125,14 +135,28 @@ static void prv_handle_disconnect(const struct ble_gap_event *event) {
   bool was_gateway;
 
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  if (event->disconnect.conn.conn_handle != s_conn_handle) {
+  bool known = false;
+  for (uint8_t i = 0U; i < s_num_connections; i++) {
+    if (s_conn_handles[i] == event->disconnect.conn.conn_handle) {
+      s_conn_handles[i] = s_conn_handles[--s_num_connections];
+      known = true;
+      break;
+    }
+  }
+  if (!known) {
     pbl_mutex_unlock(&s_lock);
     return;
   }
-  was_gateway = s_is_gateway;
-  s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-  s_is_gateway = false;
-  s_peer_name[0] = '\0';
+  was_gateway = s_is_gateway && event->disconnect.conn.conn_handle == s_conn_handle;
+  if (event->disconnect.conn.conn_handle == s_conn_handle) {
+    // Promote another connected phone, if any, to primary.
+    s_conn_handle = (s_num_connections > 0U) ? s_conn_handles[0] : BLE_HS_CONN_HANDLE_NONE;
+    s_is_gateway = false;
+    s_peer_name[0] = '\0';
+    if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+      prv_update_gateway();
+    }
+  }
   pbl_mutex_unlock(&s_lock);
 
   PBL_LOG_INFO("Disconnected: handle %u, reason 0x%02x", event->disconnect.conn.conn_handle,
@@ -140,7 +164,7 @@ static void prv_handle_disconnect(const struct ble_gap_event *event) {
 
   prv_stop_interval_timers();
   prv_count_disconnect(reason);
-  prv_notify_connection(false);
+  prv_notify_connection(bt_link_is_connected());
   if (was_gateway) {
     bt_gateway_disconnected();
   }
@@ -202,6 +226,7 @@ static int prv_gap_event(struct ble_gap_event *event, void *arg) {
 void bt_link_init(void) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+  s_num_connections = 0;
   s_is_gateway = false;
   s_peer_name[0] = '\0';
   pbl_mutex_unlock(&s_lock);
@@ -211,11 +236,17 @@ void bt_link_init(void) {
 }
 
 void bt_link_deinit(void) {
-  uint16_t conn_handle;
+  uint16_t conn_handles[MYNEWT_VAL(BLE_MAX_CONNECTIONS)];
+  uint8_t num_connections;
   bool was_gateway;
 
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  conn_handle = s_conn_handle;
+  num_connections = s_num_connections;
+  for (uint8_t i = 0U; i < num_connections; i++) {
+    conn_handles[i] = s_conn_handles[i];
+  }
+  s_num_connections = 0;
+  s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
   was_gateway = s_is_gateway;
   s_is_gateway = false;
   pbl_mutex_unlock(&s_lock);
@@ -226,8 +257,43 @@ void bt_link_deinit(void) {
     bt_gateway_disconnected();
   }
 
-  if (conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-    (void)ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+  for (uint8_t i = 0U; i < num_connections; i++) {
+    (void)ble_gap_terminate(conn_handles[i], BLE_ERR_REM_USER_CONN_TERM);
+  }
+}
+
+uint8_t bt_link_num_connections(void) {
+  uint8_t count;
+
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  count = s_num_connections;
+  pbl_mutex_unlock(&s_lock);
+
+  return count;
+}
+
+bool bt_link_is_max_connections_reached(void) {
+  return bt_link_num_connections() >= pbl_bt_get_max_phones();
+}
+
+void bt_link_enforce_max_connections(void) {
+  uint16_t excess[MYNEWT_VAL(BLE_MAX_CONNECTIONS)];
+  uint8_t num_excess = 0;
+  const uint8_t max_phones = pbl_bt_get_max_phones();
+
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  uint8_t count = s_num_connections;
+  for (uint8_t i = 0U; i < s_num_connections && count > max_phones; i++) {
+    if (s_conn_handles[i] != s_conn_handle) {
+      excess[num_excess++] = s_conn_handles[i];
+      count--;
+    }
+  }
+  pbl_mutex_unlock(&s_lock);
+
+  for (uint8_t i = 0U; i < num_excess; i++) {
+    PBL_LOG_INFO("Enforcing max_phones (%u): disconnecting secondary connection", max_phones);
+    (void)ble_gap_terminate(excess[i], BLE_ERR_REM_USER_CONN_TERM);
   }
 }
 
@@ -246,10 +312,25 @@ bool bt_link_is_connected(void) {
 }
 
 bool bt_link_is_connected_to(const ble_addr_t *identity) {
-  struct ble_gap_conn_desc desc;
+  uint16_t conn_handles[MYNEWT_VAL(BLE_MAX_CONNECTIONS)];
+  uint8_t num_connections;
 
-  return ble_gap_conn_find(bt_link_get_conn_handle(), &desc) == 0 &&
-         ble_addr_cmp(&desc.peer_id_addr, identity) == 0;
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  num_connections = s_num_connections;
+  for (uint8_t i = 0U; i < num_connections; i++) {
+    conn_handles[i] = s_conn_handles[i];
+  }
+  pbl_mutex_unlock(&s_lock);
+
+  for (uint8_t i = 0U; i < num_connections; i++) {
+    struct ble_gap_conn_desc desc;
+
+    if (ble_gap_conn_find(conn_handles[i], &desc) == 0 &&
+        ble_addr_cmp(&desc.peer_id_addr, identity) == 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 static void prv_peer_name_changed_cb(void *data) {

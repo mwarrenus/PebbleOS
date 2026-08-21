@@ -6,6 +6,7 @@
 
 #include <pbl/bluetooth/bond.h>
 #include <pbl/bluetooth/gap.h>
+#include <pbl/bluetooth/max_phones.h>
 #include <pbl/bluetooth/prf_store.h>
 #include <pbl/drivers/rng.h>
 #include <pbl/logging/logging.h>
@@ -31,25 +32,37 @@ struct others {
   const ble_addr_t *keep;
   ble_addr_t addrs[MYNEWT_VAL(BLE_STORE_MAX_BONDS)];
   size_t count;
+  size_t keep_others;
 };
 
 static void prv_collect_others_cb(const struct pbl_bt_bond_info *info, void *user_data) {
   struct others *others = user_data;
 
-  if (others->count < PBL_ARRAY_SIZE(others->addrs) &&
-      ble_addr_cmp(&info->addr, others->keep) != 0) {
+  if (ble_addr_cmp(&info->addr, others->keep) == 0) {
+    return;
+  }
+  // Keep up to max_phones bonds in total: the kept one plus the first others
+  // enumerated. The rest are stale and deleted.
+  if (others->keep_others > 0U) {
+    others->keep_others--;
+    return;
+  }
+  if (others->count < PBL_ARRAY_SIZE(others->addrs)) {
     others->addrs[others->count++] = info->addr;
   }
 }
 
 static void prv_delete_others(const ble_addr_t *keep) {
+  const uint8_t max_phones = pbl_bt_get_max_phones();
   struct others others = {
     .keep = keep,
+    .keep_others = (max_phones > 0U) ? (size_t)(max_phones - 1U) : 0U,
   };
 
   pbl_bt_foreach_bond(prv_collect_others_cb, &others);
 
   for (size_t i = 0U; i < others.count; i++) {
+    PBL_LOG_INFO("Removing stale BLE bonding (max %u)", max_phones);
     (void)pbl_bt_unpair(&others.addrs[i]);
   }
 }

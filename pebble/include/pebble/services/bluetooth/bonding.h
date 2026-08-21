@@ -15,14 +15,15 @@
  * @ingroup services_bluetooth
  * @brief What the firmware does with the bonds the Bluetooth stack keeps.
  *
- * Only one bond is kept, the phone's: bonding with a new peer deletes the others. The stack's
- * store shares it with the PRF store, which the recovery firmware uses. The PRF store also has
- * the phone's name and the root keys.
+ * At most max_phones bonds are kept (see pbl_bt_get_max_phones()): bonding with a new peer
+ * deletes the excess. The stack's store shares one of them with the PRF store, which the
+ * recovery firmware uses. The PRF store also has that phone's name and the root keys.
  * @{
  */
 
 /**
- * @brief Leave the stack one bond, before it starts: the one the PRF store has, if any.
+ * @brief Prune the stack's bonds to max_phones before it starts, keeping the one the PRF
+ * store has, if any.
  */
 void bt_bonding_init(void);
 

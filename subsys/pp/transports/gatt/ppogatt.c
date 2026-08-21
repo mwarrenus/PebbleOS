@@ -938,8 +938,9 @@ void pbl_pp_gatt_create(void) {
   prv_lock();
   {
     PBL_ASSERTN(pbl_pp_main_is_current());
-    PBL_ASSERTN(!s_ppogatt_head);
-    s_rediscovery_requested_this_connection = false;
+    if (!s_ppogatt_head) {
+      s_rediscovery_requested_this_connection = false;
+    }
     prv_forward_init();
   }
   prv_unlock();

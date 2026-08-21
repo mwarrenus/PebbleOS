@@ -10,6 +10,7 @@
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/mutex.h>
 #include <pbl/logging/logging.h>
+#include <pbl/bluetooth/max_phones.h>
 #include <pbl/pp/main.h>
 
 PBL_LOG_MODULE_DEFINE(pp, CONFIG_PP_LOG_LEVEL);
@@ -64,7 +65,7 @@ static void prv_log_event(const struct pbl_pp_session *session, bool is_open) {
                destinations[session->destination], session->transport->name);
 }
 
-static int prv_close_system_session(void) {
+static int prv_close_system_session(const struct pbl_pp_transport *new_transport) {
   struct pbl_pp_session *existing = nullptr;
 
   pbl_pp__lock();
@@ -79,6 +80,13 @@ static int prv_close_system_session(void) {
   pbl_pp__unlock();
 
   if (existing == nullptr) {
+    return 0;
+  }
+  // With multi-phone enabled, a second phone connecting over a different
+  // transport must not close the first phone's system session. Only close it
+  // under the single-phone policy, or when the new session uses the same
+  // transport (e.g. an app relaunching over PPoGATT after being killed).
+  if (pbl_bt_get_max_phones() != 1 && transport != new_transport) {
     return 0;
   }
   if (transport->close == nullptr) {
@@ -96,7 +104,7 @@ struct pbl_pp_session *pbl_pp_session_open(const struct pbl_pp_transport *transp
                                            enum pbl_pp_destination destination) {
   struct pbl_pp_session *session;
 
-  if (!transport->shared && prv_close_system_session() != 0) {
+  if (!transport->shared && prv_close_system_session(transport) != 0) {
     return nullptr;
   }
 

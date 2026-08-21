@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <pbl/bluetooth/bond.h>
+#include <pbl/bluetooth/max_phones.h>
 #include <pbl/bluetooth/pairability.h>
 #include <pbl/bluetooth/pairing_confirm.h>
 #include <pbl/kernel/assert.h>
@@ -128,7 +129,7 @@ void bt_pairability_use_for_period(uint16_t duration_secs) {
 }
 
 void bt_pairability_update_due_to_bonding_change(void) {
-  const bool unbonded = (pbl_bt_bond_count() == 0);
+  const bool unbonded = (pbl_bt_bond_count() < pbl_bt_get_max_phones());
 
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (unbonded != s_unbonded_ref) {

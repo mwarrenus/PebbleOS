@@ -55,8 +55,12 @@ config NIMBLE_BLE_SVC_DIS_DEFAULT_READ_PERM
 config NIMBLE_BLE_GATT_MAX_PROCS
     default 8
 
-# The firmware keeps one bonding: room for a second lets a new phone pair
-# before the old bonding goes. Each bonding has a few subscriptions.
+# Two phones may be connected at once when max_phones allows it.
+config NIMBLE_BLE_MAX_CONNECTIONS
+    default 2
+
+# The firmware keeps up to max_phones bondings: room for a second lets a new
+# phone pair before the old bonding goes. Each bonding has a few subscriptions.
 config NIMBLE_BLE_STORE_MAX_BONDS
     default 2
 

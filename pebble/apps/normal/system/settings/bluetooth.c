@@ -11,6 +11,7 @@
 
 #include <pbl/bluetooth/bond.h>
 #include <pbl/bluetooth/gap.h>
+#include <pbl/bluetooth/max_phones.h>
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/logging/logging.h>
@@ -27,6 +28,7 @@
 #include <pebble/apps/system/settings/menu.h>
 #include <pebble/graphics/fonts/fonts.h>
 #include <pebble/services/bluetooth/bluetooth_ctl.h>
+#include <pebble/services/bluetooth/advertising.h>
 #include <pebble/services/bluetooth/bonding.h>
 #include <pebble/services/bluetooth/link.h>
 #include <pebble/services/bluetooth/local_id.h>
@@ -75,6 +77,7 @@ typedef struct SettingsBluetoothData {
 
   char header_buffer[HEADER_BUFFER_SIZE];
   ToggleState toggle_state;
+  bool did_enable_pairability;
 
   struct pbl_wire_subscriber bt_state_subscriber;
   struct pbl_wire_subscriber bt_connection_subscriber;
@@ -178,10 +181,28 @@ void settings_bluetooth_update_remotes(SettingsBluetoothData *data) {
 
 //////////
 
+// Enable pairability while fewer than max_phones are paired, so another phone
+// can pair; release it once the limit is reached.
+static void prv_update_pairability(SettingsBluetoothData *data) {
+  const unsigned int num_remotes = list_count(data->remote_list_head);
+  const uint8_t max_phones = pbl_bt_get_max_phones();
+
+  if (num_remotes < max_phones && !data->did_enable_pairability) {
+    bt_pairability_use();
+    data->did_enable_pairability = true;
+    PBL_LOG_INFO("Enabled advertising - fewer than max_phones paired");
+  } else if (num_remotes >= max_phones && data->did_enable_pairability) {
+    bt_pairability_release();
+    data->did_enable_pairability = false;
+    PBL_LOG_INFO("Disabled advertising - max_phones paired");
+  }
+}
+
 static void prv_remotes_changed(void *data, void *context) {
   SettingsBluetoothData *settings_data = context;
 
   settings_bluetooth_update_remotes_private(settings_data);
+  prv_update_pairability(settings_data);
   settings_menu_reload_data(SettingsMenuItemBluetooth);
 }
 
@@ -278,8 +299,14 @@ static int16_t prv_get_row_base_height(SettingsBluetoothData *data, uint16_t row
 }
 
 static const char *prv_get_hint(SettingsBluetoothData *data) {
-  if (data->remote_list_head) {
-    return pbl_i18n_get("Forget this device to pair a new device.", data);
+  const unsigned int num_remotes = list_count(data->remote_list_head);
+  if (num_remotes > 0U) {
+    if (num_remotes < pbl_bt_get_max_phones()) {
+      return pbl_i18n_get("Open the Pebble app on another phone to connect.", data);
+    }
+    return pbl_i18n_get(num_remotes == 1U ? "Forget this device to pair a new device."
+                                          : "Forget a device to pair a new device.",
+                        data);
   }
   if (bt_ctl_is_airplane_mode_on()) {
     return pbl_i18n_get("Disable Airplane Mode to connect.", data);
@@ -301,7 +328,7 @@ static int16_t prv_get_hint_height_for_font(SettingsBluetoothData *data, GFont f
 }
 
 static int16_t prv_get_hint_height(SettingsBluetoothData *data, uint16_t row, GFont *font) {
-  if (row != list_count(data->remote_list_head)) {
+  if (row != list_count(data->remote_list_head) + 1) {
     return 0;
   }
   const int16_t max_height =
@@ -333,7 +360,7 @@ static void prv_draw_hint(GContext *ctx, SettingsBluetoothData *data, const GRec
 
 static uint16_t prv_num_rows_cb(SettingsCallbacks *context) {
   SettingsBluetoothData *data = (SettingsBluetoothData *)context;
-  return list_count(data->remote_list_head) + 1;
+  return list_count(data->remote_list_head) + 2;
 }
 
 static int16_t prv_row_height_cb(SettingsCallbacks *context, uint16_t row, bool is_selected) {
@@ -379,9 +406,16 @@ static void prv_draw_row_cb(SettingsCallbacks *context, GContext *ctx, const Lay
     }
 
     menu_cell_basic_draw(ctx, cell_layer, title, subtitle, icon);
-  } else {
+  } else if (row <= list_count(data->remote_list_head)) {
     const uint16_t device_index = row - 1;
     draw_stored_remote_item(ctx, cell_layer, device_index, data);
+  } else {
+    // Phones Allowed setting row
+    const uint8_t max_phones = pbl_bt_get_max_phones();
+    const char *title = pbl_i18n_get("Phones Allowed", data);
+    const char *subtitle =
+        (max_phones == 1) ? pbl_i18n_get("1 Phone", data) : pbl_i18n_get("2 Phones", data);
+    menu_cell_basic_draw(ctx, cell_layer, title, subtitle, nullptr);
   }
 #if PBL_RECT
   ((Layer *)cell_layer)->bounds.size.h += hint_height;
@@ -397,12 +431,22 @@ static void prv_select_click_cb(SettingsCallbacks *context, uint16_t row) {
     settings_bluetooth_toggle_airplane_mode(data);
     return;
   }
-  if (!data->remote_list_head) {
+  const unsigned int num_remotes = list_count(data->remote_list_head);
+  if (row <= num_remotes) {
+    prv_reload_remote_list(data);
+    StoredRemote *remote = (StoredRemote *)list_get_at(data->remote_list_head, row - 1);
+    if (remote) {
+      settings_remote_menu_push(data, remote);
+    }
     return;
   }
-  prv_reload_remote_list(data);
-  StoredRemote *remote = (StoredRemote *)list_get_at(data->remote_list_head, row - 1);
-  settings_remote_menu_push(data, remote);
+  // Phones Allowed row: toggle between 1 and 2.
+  const uint8_t new_max = (pbl_bt_get_max_phones() == 1) ? 2 : 1;
+  pbl_bt_set_max_phones(new_max);
+  bt_link_enforce_max_connections();
+  prv_update_pairability(data);
+  bt_advertising_set_reconnectable(pbl_bt_bond_count() > 0);
+  settings_bluetooth_update_remotes(data);
 }
 
 static void prv_focus_handler(bool in_focus) {
@@ -442,6 +486,9 @@ static void prv_expand_cb(SettingsCallbacks *context) {
     .fn = prv_remotes_changed,
     .context = data,
   };
+  data->did_enable_pairability = false;
+  prv_update_pairability(data);
+
   pbl_wire_subscribe(&data->bt_state_subscriber);
   pbl_wire_subscribe(&data->bt_connection_subscriber);
   pbl_wire_subscribe(&data->bt_pairing_subscriber);
@@ -456,6 +503,11 @@ static void prv_expand_cb(SettingsCallbacks *context) {
 // they consume a fair amount of power
 static void prv_hide_cb(SettingsCallbacks *context) {
   SettingsBluetoothData *data = (SettingsBluetoothData *)context;
+
+  if (data->did_enable_pairability) {
+    bt_pairability_release();
+    data->did_enable_pairability = false;
+  }
 
   pbl_wire_unsubscribe(&data->bt_state_subscriber);
   pbl_wire_unsubscribe(&data->bt_connection_subscriber);
