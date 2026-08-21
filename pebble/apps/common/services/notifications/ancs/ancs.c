@@ -1108,7 +1108,10 @@ void ancs_handle_services_changed(void) {
 }
 
 void ancs_create(uint16_t conn_handle) {
-  PBL_ASSERTN(s_ancs_client == nullptr);
+  // TODO: ANCS is a singleton; a second iPhone does not get its own client yet.
+  if (s_ancs_client != nullptr) {
+    return;
+  }
   s_ancs_client = (ANCSClient *)pbl_zalloc_check(sizeof(ANCSClient));
   s_ancs_client->conn_handle = conn_handle;
   pbl_wallclock_work_init(&s_ancs_client->is_alive_work, prv_is_ancs_alive_fn);

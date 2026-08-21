@@ -661,7 +661,10 @@ static const struct pbl_bt_ams_client_cb s_client_cb = {
 // Interface towards the gateway
 
 void ams_create(uint16_t conn_handle) {
-  PBL_ASSERTN(!s_ams_client);
+  // TODO: AMS is a singleton; a second iPhone does not get its own client yet.
+  if (s_ams_client != nullptr) {
+    return;
+  }
   s_ams_client = (AMSClient *)pbl_zalloc_check(sizeof(AMSClient));
   s_ams_client->conn_handle = conn_handle;
 
