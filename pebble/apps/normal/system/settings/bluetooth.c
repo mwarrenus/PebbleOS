@@ -186,6 +186,8 @@ void settings_bluetooth_update_remotes(SettingsBluetoothData *data) {
 
 //////////
 
+static SettingsBluetoothData *s_bluetooth_data;
+
 // Enable pairability while fewer than max_phones are paired, so another phone
 // can pair; release it once the limit is reached.
 static void prv_update_pairability(SettingsBluetoothData *data) {
@@ -458,11 +460,17 @@ static void prv_focus_handler(bool in_focus) {
   if (!in_focus) {
     return;
   }
-  settings_menu_reload_data(SettingsMenuItemBluetooth);
+  if (s_bluetooth_data) {
+    settings_bluetooth_update_remotes(s_bluetooth_data);
+    prv_update_pairability(s_bluetooth_data);
+  } else {
+    settings_menu_reload_data(SettingsMenuItemBluetooth);
+  }
 }
 
 static void prv_expand_cb(SettingsCallbacks *context) {
   SettingsBluetoothData *data = (SettingsBluetoothData *)context;
+  s_bluetooth_data = data;
 
   settings_bluetooth_update_remotes(data);
 
