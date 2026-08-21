@@ -346,18 +346,20 @@ static void prv_peer_name_changed_cb(void *data) {
 }
 
 static void prv_peer_name_cb(uint16_t conn_handle, const char *name) {
-  bool changed = false;
+  bool known = false;
 
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  if (conn_handle == s_conn_handle && strcmp(s_peer_name, name) != 0) {
+  if (conn_handle == s_conn_handle) {
     strncpy(s_peer_name, name, sizeof(s_peer_name) - 1);
     s_peer_name[sizeof(s_peer_name) - 1] = '\0';
-    changed = true;
+    known = true;
   }
   pbl_mutex_unlock(&s_lock);
 
-  /* The name goes to flash, not from the host task. */
-  if (changed) {
+  /* Always schedule storage, even if the name is unchanged, so flash is
+   * updated and name-change subscribers are notified. The name goes to
+   * flash, not from the host task. */
+  if (known) {
     (void)pbl_sys_work_call(prv_peer_name_changed_cb, nullptr);
   }
 }

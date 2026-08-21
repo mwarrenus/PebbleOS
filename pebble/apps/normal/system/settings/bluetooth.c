@@ -139,6 +139,11 @@ static void prv_add_ble_remote(const struct pbl_bt_bond_info *info, void *contex
                                      bt_bonding_get_peer_name(&info->addr, name) ? name : nullptr);
 
   remote->ble.connected = bt_link_is_connected_to(&info->addr);
+  if (remote->ble.connected && (!bt_bonding_get_peer_name(&info->addr, name) || name[0] == '\0')) {
+    // Fall back to the live connection's device name if it is not stored yet.
+    bt_link_copy_peer_name(name, sizeof(name));
+    prv_copy_device_name_with_fallback(remote, name);
+  }
 
   add_remote(data, remote);
 }
