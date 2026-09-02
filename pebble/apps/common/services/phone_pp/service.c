@@ -1,6 +1,8 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <pp/transports/gatt/ppogatt_internal.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <pbl/kernel/assert.h>
@@ -10,6 +12,7 @@
 #include <pbl/pp/session.h>
 #include <pbl/util/math.h>
 
+#include <pebble/services/bluetooth/bonding.h>
 #include <pebble/services/phone_call.h>
 #include <pebble/services/phone_call_util.h>
 #include <pebble/services/phone_pp.h>
@@ -126,7 +129,8 @@ void pp_get_phone_state_set_enabled(bool enabled) {
   s_get_phone_state_enabled = enabled;
 }
 
-static bool prv_parse_msg_to_event(const uint8_t *iter, size_t length, PebblePhoneEvent *event_out,
+static bool prv_parse_msg_to_event(struct pbl_pp_session *session, const uint8_t *iter,
+                                   size_t length, PebblePhoneEvent *event_out,
                                    bool is_state_response) {
   uint8_t msg_type = *iter++;
   --length;
@@ -151,7 +155,24 @@ static bool prv_parse_msg_to_event(const uint8_t *iter, size_t length, PebblePho
       }
 
       type = PhoneEventType_Incoming;
-      caller = phone_call_util_create_caller(call_info.caller_number, call_info.caller_name);
+      ble_addr_t peer_addr;
+      const char *prefix = ppogatt_get_peer_addr_for_session(session, &peer_addr)
+                               ? bt_bonding_get_connection_marker_prefix(&peer_addr)
+                               : "";
+      char caller_num_buf[64];
+      char caller_name_buf[64];
+      const char *num = call_info.caller_number;
+      const char *name = call_info.caller_name;
+      if (prefix && prefix[0] != '\0') {
+        if (name && name[0] != '\0') {
+          snprintf(caller_name_buf, sizeof(caller_name_buf), "%s%s", prefix, name);
+          name = caller_name_buf;
+        } else if (num && num[0] != '\0') {
+          snprintf(caller_num_buf, sizeof(caller_num_buf), "%s%s", prefix, num);
+          num = caller_num_buf;
+        }
+      }
+      caller = phone_call_util_create_caller(num, name);
       did_parse = true;
       break;
     }
@@ -201,10 +222,10 @@ static bool prv_parse_msg_to_event(const uint8_t *iter, size_t length, PebblePho
   return did_parse;
 }
 
-static void prv_parse_msg_and_emit_event(const uint8_t *msg, size_t length,
-                                         bool is_state_response) {
+static void prv_parse_msg_and_emit_event(struct pbl_pp_session *session, const uint8_t *msg,
+                                         size_t length, bool is_state_response) {
   PebblePhoneEvent e;
-  if (prv_parse_msg_to_event(msg, length, &e, is_state_response)) {
+  if (prv_parse_msg_to_event(session, msg, length, &e, is_state_response)) {
     phone_call_service_put_event(&e);
   }
 }
@@ -233,7 +254,7 @@ void phone_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t *
         PBL_LOG_ERR("Malformed message");
         break;
       }
-      prv_parse_msg_and_emit_event(iter, item_length, true /* is_state_response */);
+      prv_parse_msg_and_emit_event(session, iter, item_length, true /* is_state_response */);
       iter += item_length;
       length -= item_length;
     }
@@ -242,7 +263,7 @@ void phone_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t *
       prv_put_call_end_event();
     }
   } else {
-    prv_parse_msg_and_emit_event(iter, length, false /* is_state_response */);
+    prv_parse_msg_and_emit_event(session, iter, length, false /* is_state_response */);
   }
 }
 

@@ -1806,3 +1806,24 @@ void ppogatt_trigger_rx_ack_send_timeout(void) {
     client = (PPoGATTClient *)client->node.next;
   }
 }
+
+bool ppogatt_get_peer_addr_for_session(const struct pbl_pp_session *session,
+                                       ble_addr_t *addr_out) {
+  if (!session || !addr_out) {
+    return false;
+  }
+  prv_lock();
+  for (PPoGATTClient *client = s_ppogatt_head; client; client = (PPoGATTClient *)client->node.next) {
+    if (client->session == session) {
+      struct ble_gap_conn_desc desc;
+      const bool found = ble_gap_conn_find(prv_get_conn_handle(client), &desc) == 0;
+      if (found) {
+        *addr_out = desc.peer_id_addr;
+      }
+      prv_unlock();
+      return found;
+    }
+  }
+  prv_unlock();
+  return false;
+}

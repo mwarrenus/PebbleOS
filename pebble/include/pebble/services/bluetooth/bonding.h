@@ -53,4 +53,20 @@ bool bt_bonding_get_peer_name(const ble_addr_t *addr, char *name);
  */
 void bt_bonding_set_peer_name(const ble_addr_t *addr, const char *name);
 
+/**
+ * @brief Get the 0-based index of a bond in enumeration order.
+ *
+ * @param addr Identity address of the peer.
+ * @return The index, or -1 if the peer is not bonded.
+ */
+int bt_bonding_get_pairing_index(const ble_addr_t *addr);
+
+/**
+ * @brief Get the marker prefix telling which phone something came from.
+ *
+ * @param addr Identity address of the peer.
+ * @return "(1) ", "(2) ", or "" if the peer is not bonded or beyond the second.
+ */
+const char *bt_bonding_get_connection_marker_prefix(const ble_addr_t *addr);
+
 /** @} */

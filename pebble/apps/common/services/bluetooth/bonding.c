@@ -193,3 +193,42 @@ static void prv_bond_deleted(const ble_addr_t *addr) {
 }
 
 PBL_BT_BOND_LISTENER_DEFINE(bonding, .added = prv_bond_added, .deleted = prv_bond_deleted);
+
+struct pairing_index {
+  const ble_addr_t *addr;
+  int index;
+  int count;
+};
+
+static void prv_pairing_index_cb(const struct pbl_bt_bond_info *info, void *user_data) {
+  struct pairing_index *search = user_data;
+
+  if (search->index < 0 && ble_addr_cmp(&info->addr, search->addr) == 0) {
+    search->index = search->count;
+  }
+  search->count++;
+}
+
+int bt_bonding_get_pairing_index(const ble_addr_t *addr) {
+  struct pairing_index search = {
+    .addr = addr,
+    .index = -1,
+  };
+
+  if (addr == nullptr) {
+    return -1;
+  }
+  pbl_bt_foreach_bond(prv_pairing_index_cb, &search);
+  return search.index;
+}
+
+const char *bt_bonding_get_connection_marker_prefix(const ble_addr_t *addr) {
+  switch (bt_bonding_get_pairing_index(addr)) {
+    case 0:
+      return "(1) ";
+    case 1:
+      return "(2) ";
+    default:
+      return "";
+  }
+}

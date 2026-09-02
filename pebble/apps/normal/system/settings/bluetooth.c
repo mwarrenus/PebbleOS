@@ -284,12 +284,18 @@ static void draw_stored_remote_item(GContext *ctx, const Layer *cell_layer, uint
 
   // Add ellipsis if the name might have been cut off by the mobile
   const char ellipsis[] = PBL_UTF8_ELLIPSIS;
+  const char *prefix = bt_bonding_get_connection_marker_prefix(&remote->ble.identity);
+  if (!prefix || prefix[0] == '\0') {
+    prefix = (device_index == 0) ? "(1) " : ((device_index == 1) ? "(2) " : "");
+  }
+  const size_t prefix_len = strlen(prefix);
   const size_t max_name_size = PBL_BT_DEVICE_NAME_BUFFER_SIZE - 2;
   const size_t name_size = strnlen(remote->name, PBL_BT_DEVICE_NAME_BUFFER_SIZE);
-  char *remote_name = app_zalloc_check(max_name_size + sizeof(ellipsis));
-  strncpy(remote_name, remote->name, name_size);
+  char *remote_name = app_zalloc_check(prefix_len + max_name_size + sizeof(ellipsis));
+  snprintf(remote_name, prefix_len + max_name_size + sizeof(ellipsis), "%s%s", prefix, remote->name);
   if (name_size > max_name_size) {
-    const size_t ellipsis_start_offset = pbl_utf8_get_size_truncate(remote_name, name_size);
+    const size_t ellipsis_start_offset =
+        pbl_utf8_get_size_truncate(remote_name, prefix_len + name_size);
     strncpy(&remote_name[ellipsis_start_offset], ellipsis, sizeof(ellipsis));
   }
 

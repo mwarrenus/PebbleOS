@@ -1,3 +1,5 @@
+#include <stdbool.h>
+
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
@@ -9,6 +11,19 @@
 #include <pebble/services/phone_call.h>
 #include <pebble/services/phone_call_util.h>
 #include <pebble/services/phone_pp.h>
+
+typedef struct ble_addr ble_addr_t;
+
+bool ppogatt_get_peer_addr_for_session(const struct pbl_pp_session *session, ble_addr_t *addr_out) {
+  (void)session;
+  (void)addr_out;
+  return false;
+}
+
+const char *bt_bonding_get_connection_marker_prefix(const ble_addr_t *addr) {
+  (void)addr;
+  return "";
+}
 
 extern void phone_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t *iter,
                                         size_t length);

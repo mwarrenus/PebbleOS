@@ -2,12 +2,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <pbl/kernel/work.h>
 #include <pbl/util/utf8_string.h>
 
 #include <pebble/graphics/fonts/codepoint.h>
+#include <pebble/services/bluetooth/bonding.h>
+#include <pebble/services/notifications/ancs/ancs.h>
 #include <pebble/services/notifications/ancs/ancs_notifications.h>
 #include <pebble/services/notifications/ancs/ancs_notifications_util.h>
 #include <pebble/services/notifications/ancs/ancs_phone_call.h>
@@ -60,7 +63,17 @@ void ancs_phone_call_handle_incoming(uint32_t uid,
   char caller_id_str[caller_id->len + 1];
   ancs_attr_to_cstring(caller_id, caller_id_str);
   prv_strip_formatting_chars(caller_id_str);
-  PebblePhoneCaller *caller = phone_call_util_create_caller(caller_id_str, nullptr);
+
+  ble_addr_t peer_addr;
+  const char *prefix =
+      ancs_get_peer_addr(&peer_addr) ? bt_bonding_get_connection_marker_prefix(&peer_addr) : "";
+  char marked_caller_str[sizeof(caller_id_str) + 8];
+  const char *final_caller_str = caller_id_str;
+  if (prefix && prefix[0] != '\0') {
+    snprintf(marked_caller_str, sizeof(marked_caller_str), "%s%s", prefix, caller_id_str);
+    final_caller_str = marked_caller_str;
+  }
+  PebblePhoneCaller *caller = phone_call_util_create_caller(final_caller_str, nullptr);
 
   prv_put_call_event(PhoneEventType_Incoming, uid, caller);
 }

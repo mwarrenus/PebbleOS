@@ -10,6 +10,8 @@
 #include <pbl/util/utf8_string.h>
 
 #include <pebble/resource/resource_storage_impl.h>
+#include <pebble/services/bluetooth/bonding.h>
+#include <pebble/services/notifications/ancs/ancs.h>
 #include <pebble/services/notifications/ancs/ancs_item.h>
 #include <pebble/services/notifications/ancs/ancs_notifications.h>
 #include <pebble/services/notifications/ancs/ancs_notifications_util.h>
@@ -72,6 +74,19 @@ static uint8_t *prv_add_pstring_to_attribute(uint8_t *buffer,
                                              AttributeId attribute_id) {
   attribute_init_string(attribute, (char *)buffer, attribute_id);
   return (uint8_t *)prv_copy_attr_and_add_ellipsis(ancs_attr, (char *)buffer,
+                                                   (ancs_attr->len == max_length));
+}
+
+static uint8_t *prv_add_pstring_with_prefix_to_attribute(uint8_t *buffer, const char *prefix,
+                                                         const struct pbl_bt_ancs_attr *ancs_attr,
+                                                         int max_length, Attribute *attribute,
+                                                         AttributeId attribute_id) {
+  attribute_init_string(attribute, (char *)buffer, attribute_id);
+  const size_t prefix_len = prefix ? strlen(prefix) : 0;
+  if (prefix_len > 0) {
+    memcpy(buffer, prefix, prefix_len);
+  }
+  return (uint8_t *)prv_copy_attr_and_add_ellipsis(ancs_attr, (char *)buffer + prefix_len,
                                                    (ancs_attr->len == max_length));
 }
 
@@ -183,11 +198,14 @@ static uint8_t *prv_fill_pebble_ancs_action(uint8_t **buffer, uint8_t *buf_end,
   return *buffer;
 }
 
-static void prv_populate_attributes(
-    TimelineItem *item, uint8_t **buffer, const struct pbl_bt_ancs_attr *title,
-    const struct pbl_bt_ancs_attr *display_name, const struct pbl_bt_ancs_attr *subtitle,
-    const struct pbl_bt_ancs_attr *message, const struct pbl_bt_ancs_attr *app_id,
-    const ANCSAppMetadata *app_metadata, const iOSNotifPrefs *notif_prefs, bool has_multimedia) {
+static void prv_populate_attributes(TimelineItem *item, uint8_t **buffer, const char *prefix,
+                                    const struct pbl_bt_ancs_attr *title,
+                                    const struct pbl_bt_ancs_attr *display_name,
+                                    const struct pbl_bt_ancs_attr *subtitle,
+                                    const struct pbl_bt_ancs_attr *message,
+                                    const struct pbl_bt_ancs_attr *app_id,
+                                    const ANCSAppMetadata *app_metadata,
+                                    const iOSNotifPrefs *notif_prefs, bool has_multimedia) {
   int attr_idx = 0;
 
   if (prv_should_add_sender_attr(app_id, title)) {
@@ -212,14 +230,24 @@ static void prv_populate_attributes(
   }
 
   if (title && title->len > 0) {
-    *buffer = prv_add_pstring_to_attribute(*buffer, title, ANCS_TITLE_MAX_LENGTH,
-                                           &item->attr_list.attributes[attr_idx], AttributeIdTitle);
+    const char *title_prefix = (display_name && display_name->len > 0) ? nullptr : prefix;
+    if (title_prefix) {
+      *buffer = prv_add_pstring_with_prefix_to_attribute(*buffer, title_prefix, title,
+                                                         ANCS_TITLE_MAX_LENGTH,
+                                                         &item->attr_list.attributes[attr_idx],
+                                                         AttributeIdTitle);
+    } else {
+      *buffer = prv_add_pstring_to_attribute(*buffer, title, ANCS_TITLE_MAX_LENGTH,
+                                             &item->attr_list.attributes[attr_idx],
+                                             AttributeIdTitle);
+    }
     attr_idx++;
   }
   if (display_name && display_name->len > 0) {
-    *buffer =
-        prv_add_pstring_to_attribute(*buffer, display_name, ANCS_TITLE_MAX_LENGTH,
-                                     &item->attr_list.attributes[attr_idx], AttributeIdAppName);
+    *buffer = prv_add_pstring_with_prefix_to_attribute(*buffer, prefix, display_name,
+                                                       ANCS_TITLE_MAX_LENGTH,
+                                                       &item->attr_list.attributes[attr_idx],
+                                                       AttributeIdAppName);
     attr_idx++;
   }
   if (subtitle && subtitle->len > 0) {
@@ -378,6 +406,19 @@ TimelineItem *ancs_item_create_and_populate(const struct pbl_bt_ancs_attr *const
 
   size_t required_space_for_strings = 0;
 
+  ble_addr_t peer_addr;
+  const char *prefix =
+      ancs_get_peer_addr(&peer_addr) ? bt_bonding_get_connection_marker_prefix(&peer_addr) : "";
+  const size_t prefix_len = prefix ? strlen(prefix) : 0;
+
+  if (prefix_len > 0) {
+    if (display_name && display_name->len > 0) {
+      required_space_for_strings += prefix_len;
+    } else if (title && title->len > 0) {
+      required_space_for_strings += prefix_len;
+    }
+  }
+
   required_space_for_strings += prv_max_ellipsified_cstring_size(title);
   required_space_for_strings += prv_max_ellipsified_cstring_size(display_name);
   required_space_for_strings += prv_max_ellipsified_cstring_size(subtitle);
@@ -471,7 +512,7 @@ TimelineItem *ancs_item_create_and_populate(const struct pbl_bt_ancs_attr *const
 
   item->header.timestamp = timestamp;
 
-  prv_populate_attributes(item, &buffer, title, display_name, subtitle, message, app_id,
+  prv_populate_attributes(item, &buffer, prefix, title, display_name, subtitle, message, app_id,
                           app_metadata, notif_prefs, has_multimedia);
 
   uint8_t *buf_end = buffer + required_space_for_strings;

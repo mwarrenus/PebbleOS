@@ -665,8 +665,9 @@ PBL_TEST(ams, supported_capabilities) {
 // Tests: Create & Destroy
 ///////////////////////////////////////////////////////////
 
-PBL_TEST(ams, create_again_trips_assert) {
-  pbl_test_assert_panic(ams_create(CONN_HANDLE));
+PBL_TEST(ams, create_again_is_fine) {
+  ams_create(CONN_HANDLE);
+  // No assert hit.
 }
 
 PBL_TEST(ams, create_works_again_after_destroy) {

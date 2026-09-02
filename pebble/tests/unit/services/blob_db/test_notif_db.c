@@ -1,7 +1,11 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <stdbool.h>
+
 #include <pbl/fs/fs.h>
+
+typedef struct ble_addr ble_addr_t;
 #include <pbl/util/uuid.h>
 
 #include <pbl_test.h>
@@ -25,6 +29,21 @@ static bool s_dismissal_sync;
 
 bool alerts_preferences_get_notification_dismissal_sync(void) {
   return s_dismissal_sync;
+}
+
+struct pbl_pp_session *blob_db_get_active_session(void) {
+  return nullptr;
+}
+
+bool ppogatt_get_peer_addr_for_session(const struct pbl_pp_session *session, ble_addr_t *addr_out) {
+  (void)session;
+  (void)addr_out;
+  return false;
+}
+
+const char *bt_bonding_get_connection_marker_prefix(const ble_addr_t *addr) {
+  (void)addr;
+  return "";
 }
 
 PBL_TEST_SETUP(notif_db) {

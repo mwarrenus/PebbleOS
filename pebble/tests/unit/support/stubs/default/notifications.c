@@ -32,3 +32,7 @@ PBL_WEAK bool notifications_get_event(void *data, PebbleSysNotificationEvent *ev
 
 PBL_WEAK void notifications_put_event(PebbleSysNotificationEvent *event) {
 }
+
+PBL_WEAK bool notifications_are_multi_phone_indicators_enabled(void) {
+  return false;
+}

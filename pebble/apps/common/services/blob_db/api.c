@@ -475,3 +475,13 @@ int blob_db_mark_synced(BlobDBId db_id, uint8_t *key, int key_len) {
 
   return -ENOTSUP;
 }
+
+static struct pbl_pp_session *s_active_blob_db_session;
+
+void blob_db_set_active_session(struct pbl_pp_session *session) {
+  s_active_blob_db_session = session;
+}
+
+struct pbl_pp_session *blob_db_get_active_session(void) {
+  return s_active_blob_db_session;
+}

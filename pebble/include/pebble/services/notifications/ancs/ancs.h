@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include <pbl/wire/wire.h>
@@ -35,6 +36,12 @@ void ancs_destroy(void);
 
 //! The services of the phone changed: looks for the service again.
 void ancs_handle_services_changed(void);
+
+typedef struct ble_addr ble_addr_t;
+
+//! Get the identity address of the phone of the session.
+//! @return True if there is a session and its peer address was copied to @p addr_out.
+bool ancs_get_peer_addr(ble_addr_t *addr_out);
 
 //! Performs an action on a notification, an enum pbl_bt_ancs_action. Any task.
 void ancs_perform_action(uint32_t notification_uid, uint8_t action_id);
