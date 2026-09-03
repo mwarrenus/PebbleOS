@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import sys
 
 from pbl.command import PblCommand
 
@@ -84,6 +85,6 @@ class Configure(PblCommand):
             args.board,
             app=args.app,
             generator=args.generator,
-            extra=unknown,
+            extra=[f"-DPython3_EXECUTABLE={sys.executable}"] + unknown,
             addons=args.addon,
         )
