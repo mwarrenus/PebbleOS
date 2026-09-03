@@ -95,12 +95,12 @@ typedef enum {
   TimelineItemFlagFromWatch = 1 << 3,
   /** The notification came from ANCS. */
   TimelineItemFlagFromANCS = 1 << 4,
-  /** The item stays in Timeline Peek for its whole duration. */
-  TimelineItemFlagPersistent = 1 << 5,
+  /** Mask of the phone-index bits (5-6) in the flags byte. */
+  TimelineItemFlagPhoneIdxMask = 0x60,
   /** The notification was silenced on the phone, e.g. by a Focus mode. */
-  TimelineItemFlagSilent = 1 << 6,
+  TimelineItemFlagSilent = 1 << 7,
   /** Mask of the bits not covered above. */
-  TimelineItemFlagUnused = ~((1 << 7) - 1)
+  TimelineItemFlagUnused = 0
 } TimelineItemFlag;
 
 /** @brief Types of actions, as used on the wire. */
@@ -241,8 +241,8 @@ typedef struct PBL_PACKED {
       uint8_t from_watch : 1;
       /** The notification was received through ANCS (iOS). */
       uint8_t ancs_notif : 1;
-      /** See TimelineItemFlagPersistent. */
-      uint8_t : 1;
+      /** Which connected phone sent this item (1 = Phone 1, 2 = Phone 2, 0 = unset). */
+      uint8_t phone_idx : 2;
       /** The notification was silenced on the phone, e.g. by a Focus mode. */
       uint8_t silent : 1;
     };
@@ -566,3 +566,12 @@ TimelineItemAction *timeline_item_action_group_find_reply_action(
 bool timeline_item_is_ancs_notif(const TimelineItem *item);
 
 /** @} */
+
+//! Return the 1-based phone index (1 for Phone 1, 2 for Phone 2) for the TimelineItem
+static inline uint8_t timeline_item_get_phone_idx(const TimelineItem *item) {
+  if (!item) {
+    return 0;
+  }
+  return item->header.phone_idx;
+}
+

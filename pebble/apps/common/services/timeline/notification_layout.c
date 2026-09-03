@@ -1380,6 +1380,16 @@ static PBL_NOINLINE void prv_card_render_internal(NotificationLayout *layout, GC
     prv_draw_banner_title(layout, ctx, 0, marquee ? marquee->offset : 0,
                           marquee ? marquee->text_w : 0, marquee && marquee->scrolling);
 #endif
+    const uint8_t phone_idx = timeline_item_get_phone_idx(layout->info.item);
+    if (phone_idx == 1 || phone_idx == 2) {
+      const char num_str[2] = {(char)('0' + phone_idx), '\0'};
+      GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+      const GRect num_box =
+          GRect(PBL_DISPLAY_WIDTH - 16, (LAYOUT_BANNER_HEIGHT_RECT - 14) / 2, 12, 14);
+      graphics_context_set_text_color(ctx, colors->primary_color);
+      graphics_draw_text(ctx, num_str, font, num_box, GTextOverflowModeFill, GTextAlignmentCenter,
+                         nullptr);
+    }
 #endif
   }
 

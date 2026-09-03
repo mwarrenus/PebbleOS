@@ -4,6 +4,7 @@
 #include <errno.h>
 
 #include <pbl/kernel/malloc.h>
+#include <pbl/bluetooth/max_phones.h>
 #include <pbl/services/blob_db/api.h>
 #include <pp/transports/gatt/ppogatt_internal.h>
 #include <pbl/logging/logging.h>
@@ -59,22 +60,16 @@ int notif_db_insert(const uint8_t *key, int key_len, const uint8_t *val, int val
   } else if (exists && alerts_preferences_get_notification_dismissal_sync()) {
     PBL_LOG_DBG("Notification already dismissed: %s", uuid_string);
   } else if (!has_status_bits) {
-    struct pbl_pp_session *session = blob_db_get_active_session();
-    ble_addr_t peer_addr;
-    const char *prefix = ppogatt_get_peer_addr_for_session(session, &peer_addr)
-                             ? bt_bonding_get_connection_marker_prefix(&peer_addr)
-                             : "";
-    Attribute *app_name_attr = attribute_find(&notification.attr_list, AttributeIdAppName);
-    Attribute *title_attr = attribute_find(&notification.attr_list, AttributeIdTitle);
-    Attribute *target_attr = app_name_attr ? app_name_attr : title_attr;
-    char marked_buf[ATTRIBUTE_TITLE_MAX_LEN + 8];
-    if (target_attr && target_attr->cstring && prefix && prefix[0] != '\0') {
-      if (strncmp(target_attr->cstring, "(1) ", 4) != 0 &&
-          strncmp(target_attr->cstring, "(2) ", 4) != 0) {
-        snprintf(marked_buf, sizeof(marked_buf), "%s%s", prefix, target_attr->cstring);
-        target_attr->cstring = marked_buf;
-      }
+    uint8_t phone_idx = 0;
+    if (pbl_bt_get_max_phones() > 1) {
+      struct pbl_pp_session *session = blob_db_get_active_session();
+      ble_addr_t peer_addr;
+      const int idx = ppogatt_get_peer_addr_for_session(session, &peer_addr)
+                          ? bt_bonding_get_pairing_index(&peer_addr)
+                          : -1;
+      phone_idx = (idx >= 0) ? (uint8_t)(idx + 1) : 1;
     }
+    notification.header.phone_idx = phone_idx;
     notification_storage_store(&notification);
     PBL_LOG_INFO("Notification added: %s", uuid_string);
     notifications_handle_notification_added(id);

@@ -14,6 +14,7 @@
 #include <pbl/bluetooth/max_phones.h>
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/assert.h>
+#include <pbl/kernel/time.h>
 #include <pbl/logging/logging.h>
 #include <pbl/util/string.h>
 #include <pbl/wire/wire.h>
@@ -33,6 +34,8 @@
 #include <pebble/services/bluetooth/link.h>
 #include <pebble/services/bluetooth/local_id.h>
 #include <pebble/services/bluetooth/pairability.h>
+#include <pebble/services/notifications/notifications.h>
+#include <pebble/services/timeline/item.h>
 #include <pebble/shell/normal/app_idle_timeout.h>
 #include <pebble/shell/system_theme.h>
 #include <pebble/ui/system_icons.h>
@@ -371,9 +374,36 @@ static void prv_draw_hint(GContext *ctx, SettingsBluetoothData *data, const GRec
 }
 #endif
 
+static void prv_send_test_notification(uint8_t phone_idx, const char *title, const char *body) {
+  AttributeList attr_list = {};
+  attribute_list_add_cstring(&attr_list, AttributeIdTitle, title);
+  attribute_list_add_cstring(&attr_list, AttributeIdBody, body);
+
+  AttributeList dismiss_attr = {};
+  attribute_list_add_cstring(&dismiss_attr, AttributeIdTitle, "Dismiss");
+  TimelineItemActionGroup action_group = {
+    .num_actions = 1,
+    .actions = (TimelineItemAction[]){
+      { .id = 0, .type = TimelineItemActionTypeDismiss, .attr_list = dismiss_attr },
+    },
+  };
+
+  TimelineItem *item = timeline_item_create_with_attributes(
+      pbl_realtime(), 0, TimelineItemTypeNotification, LayoutIdNotification, &attr_list,
+      &action_group);
+  attribute_list_destroy_list(&attr_list);
+  attribute_list_destroy_list(&dismiss_attr);
+  if (item) {
+    item->header.phone_idx = phone_idx;
+    item->header.ancs_notif = (phone_idx == 2);
+    notifications_add_notification(item);
+    timeline_item_destroy(item);
+  }
+}
+
 static uint16_t prv_num_rows_cb(SettingsCallbacks *context) {
   SettingsBluetoothData *data = (SettingsBluetoothData *)context;
-  return list_count(data->remote_list_head) + 2;
+  return list_count(data->remote_list_head) + (pbl_bt_get_max_phones() > 1 ? 4 : 2);
 }
 
 static int16_t prv_row_height_cb(SettingsCallbacks *context, uint16_t row, bool is_selected) {
@@ -422,13 +452,19 @@ static void prv_draw_row_cb(SettingsCallbacks *context, GContext *ctx, const Lay
   } else if (row <= list_count(data->remote_list_head)) {
     const uint16_t device_index = row - 1;
     draw_stored_remote_item(ctx, cell_layer, device_index, data);
-  } else {
+  } else if (row == list_count(data->remote_list_head) + 1) {
     // Phones Allowed setting row
     const uint8_t max_phones = pbl_bt_get_max_phones();
     const char *title = pbl_i18n_get("Phones Allowed", data);
     const char *subtitle =
         (max_phones == 1) ? pbl_i18n_get("1 Phone", data) : pbl_i18n_get("2 Phones", data);
     menu_cell_basic_draw(ctx, cell_layer, title, subtitle, nullptr);
+  } else if (row == list_count(data->remote_list_head) + 2 && pbl_bt_get_max_phones() > 1) {
+    menu_cell_basic_draw(ctx, cell_layer, pbl_i18n_get("Test Phone 1 Alert", data),
+                         pbl_i18n_get("Send test notification", data), nullptr);
+  } else if (row == list_count(data->remote_list_head) + 3 && pbl_bt_get_max_phones() > 1) {
+    menu_cell_basic_draw(ctx, cell_layer, pbl_i18n_get("Test Phone 2 Alert", data),
+                         pbl_i18n_get("Send test notification", data), nullptr);
   }
 #if PBL_RECT
   ((Layer *)cell_layer)->bounds.size.h += hint_height;
@@ -453,13 +489,24 @@ static void prv_select_click_cb(SettingsCallbacks *context, uint16_t row) {
     }
     return;
   }
-  // Phones Allowed row: toggle between 1 and 2.
-  const uint8_t new_max = (pbl_bt_get_max_phones() == 1) ? 2 : 1;
-  pbl_bt_set_max_phones(new_max);
-  bt_link_enforce_max_connections();
-  prv_update_pairability(data);
-  bt_advertising_set_reconnectable(pbl_bt_bond_count() > 0);
-  settings_bluetooth_update_remotes(data);
+  if (row == num_remotes + 1) {
+    // Phones Allowed row: toggle between 1 and 2.
+    const uint8_t new_max = (pbl_bt_get_max_phones() == 1) ? 2 : 1;
+    pbl_bt_set_max_phones(new_max);
+    bt_link_enforce_max_connections();
+    prv_update_pairability(data);
+    bt_advertising_set_reconnectable(pbl_bt_bond_count() > 0);
+    settings_bluetooth_update_remotes(data);
+    return;
+  }
+  if (row == num_remotes + 2 && pbl_bt_get_max_phones() > 1) {
+    prv_send_test_notification(1, "Android (Phone 1)", "Message received from Android device.");
+    return;
+  }
+  if (row == num_remotes + 3 && pbl_bt_get_max_phones() > 1) {
+    prv_send_test_notification(2, "iPhone (Phone 2)", "Message received from iPhone device.");
+    return;
+  }
 }
 
 static void prv_focus_handler(bool in_focus) {
