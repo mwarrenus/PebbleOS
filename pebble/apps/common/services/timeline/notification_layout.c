@@ -16,6 +16,7 @@
 #include <pebble/services/clock.h>
 #include <pebble/services/notifications/alerts_preferences_private.h>
 #include <pebble/services/notifications/notification_image.h>
+#include <pebble/services/notifications/notifications.h>
 #include <pebble/services/timeline/notification_jumboji_table.h>
 #include <pebble/services/timeline/notification_layout.h>
 #include <pebble/services/timeline/timeline_resources.h>
@@ -1380,9 +1381,9 @@ static PBL_NOINLINE void prv_card_render_internal(NotificationLayout *layout, GC
     prv_draw_banner_title(layout, ctx, 0, marquee ? marquee->offset : 0,
                           marquee ? marquee->text_w : 0, marquee && marquee->scrolling);
 #endif
-    const uint8_t phone_idx = timeline_item_get_phone_idx(layout->info.item);
-    if (phone_idx == 1 || phone_idx == 2) {
-      const char num_str[2] = {(char)('0' + phone_idx), '\0'};
+    if (notifications_are_multi_phone_indicators_enabled()) {
+      const uint8_t phone_idx = timeline_item_get_phone_idx(layout->info.item);
+      const char num_str[2] = {(char)('1' + phone_idx), '\0'};
       GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
       const GRect num_box =
           GRect(PBL_DISPLAY_WIDTH - 16, (LAYOUT_BANNER_HEIGHT_RECT - 14) / 2, 12, 14);

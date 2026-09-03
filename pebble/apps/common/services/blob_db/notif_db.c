@@ -60,16 +60,12 @@ int notif_db_insert(const uint8_t *key, int key_len, const uint8_t *val, int val
   } else if (exists && alerts_preferences_get_notification_dismissal_sync()) {
     PBL_LOG_DBG("Notification already dismissed: %s", uuid_string);
   } else if (!has_status_bits) {
-    uint8_t phone_idx = 0;
-    if (pbl_bt_get_max_phones() > 1) {
-      struct pbl_pp_session *session = blob_db_get_active_session();
-      ble_addr_t peer_addr;
-      const int idx = ppogatt_get_peer_addr_for_session(session, &peer_addr)
-                          ? bt_bonding_get_pairing_index(&peer_addr)
-                          : -1;
-      phone_idx = (idx >= 0) ? (uint8_t)(idx + 1) : 1;
-    }
-    notification.header.phone_idx = phone_idx;
+    struct pbl_pp_session *session = blob_db_get_active_session();
+    ble_addr_t peer_addr;
+    const int idx = ppogatt_get_peer_addr_for_session(session, &peer_addr)
+                        ? bt_bonding_get_pairing_index(&peer_addr)
+                        : -1;
+    notification.header.phone_idx = (idx == 1) ? 1 : 0;
     notification_storage_store(&notification);
     PBL_LOG_INFO("Notification added: %s", uuid_string);
     notifications_handle_notification_added(id);

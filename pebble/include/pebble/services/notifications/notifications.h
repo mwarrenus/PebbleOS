@@ -218,3 +218,6 @@ void notifications_handle_notification_removed(Uuid *notification_id);
 void notifications_add_notification(TimelineItem *notification);
 
 /** @} */
+
+//! Returns true if visual indicators should be displayed for multi-phone disambiguation
+bool notifications_are_multi_phone_indicators_enabled(void);

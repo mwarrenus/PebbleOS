@@ -9,6 +9,9 @@
 #include <pbl/logging/logging.h>
 #include <pbl/util/bitops.h>
 
+#include <pbl/bluetooth/max_phones.h>
+
+#include <pebble/services/bluetooth/link.h>
 #include <pebble/services/notifications/notification_storage.h>
 #include <pebble/services/notifications/notifications.h>
 #include <pebble/services/vibes/vibe_intensity.h>
@@ -159,4 +162,12 @@ void notifications_add_notification(TimelineItem *notification) {
   notification_storage_store(notification);
 
   notifications_handle_notification_added(&notification->header.id);
+}
+
+bool notifications_are_multi_phone_indicators_enabled(void) {
+#if defined(CONFIG_QEMU)
+  return (pbl_bt_get_max_phones() > 1);
+#else
+  return (bt_link_num_connections() > 1);
+#endif
 }

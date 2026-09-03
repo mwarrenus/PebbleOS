@@ -390,7 +390,7 @@ TimelineItem *ancs_item_create_and_populate(const struct pbl_bt_ancs_attr *const
     ble_addr_t peer_addr;
     const int idx =
         ancs_get_peer_addr(&peer_addr) ? bt_bonding_get_pairing_index(&peer_addr) : -1;
-    phone_idx = (idx >= 0) ? (uint8_t)(idx + 1) : 2;
+    phone_idx = (idx == 0) ? 0 : 1;
   }
 
   required_space_for_strings += prv_max_ellipsified_cstring_size(title);
