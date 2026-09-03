@@ -151,3 +151,6 @@ class Workspace:
         """Make the checkout's ``tools`` package importable."""
         if self.topdir not in sys.path:
             sys.path.insert(0, self.topdir)
+        venv_bin = os.path.dirname(sys.executable)
+        if venv_bin and venv_bin not in os.environ.get("PATH", "").split(os.pathsep):
+            os.environ["PATH"] = venv_bin + os.path.pathsep + os.environ.get("PATH", "")
