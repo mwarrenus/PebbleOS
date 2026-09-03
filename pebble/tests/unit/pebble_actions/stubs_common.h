@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <stdbool.h>
+
 // These are the stubs that are common between the ancs_pebble_action and timeline_action tests
 // This huge list is mainly due to the inclusion of timeline_actions.c which handles both UI and
 // a large portion of action logic, which will hopefully be fixed eventually
@@ -24,6 +26,13 @@ PebblePhoneCaller *phone_call_util_create_caller(const char *number, const char 
 }
 
 void ancs_perform_action(uint32_t notification_uid, uint8_t action_id) {
+}
+
+typedef struct ble_addr ble_addr_t;
+
+bool ancs_get_peer_addr(ble_addr_t *addr_out) {
+  (void)addr_out;
+  return false;
 }
 
 int blob_db_delete(BlobDBId db_id, const uint8_t *key, int key_len) {

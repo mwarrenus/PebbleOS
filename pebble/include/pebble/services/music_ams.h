@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 //! @file
@@ -33,3 +34,12 @@ const char *ams_music_server_debug_name(void);
 //! For testing purposes.
 //! @return Whether AMS has registered itself for updates of all entities (Player, Queue and Track).
 bool ams_is_registered_for_all_entity_updates(void);
+
+typedef struct ble_addr ble_addr_t;
+
+//! Get the identity address of the phone of the session.
+//! @return True if there is a session and its peer address was copied to @p addr_out.
+bool ams_get_peer_addr(ble_addr_t *addr_out);
+
+//! Whether the AMS session is on the connection to the given peer.
+bool ams_is_connected_to_peer(const ble_addr_t *addr);

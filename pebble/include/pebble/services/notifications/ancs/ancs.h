@@ -43,5 +43,8 @@ typedef struct ble_addr ble_addr_t;
 //! @return True if there is a session and its peer address was copied to @p addr_out.
 bool ancs_get_peer_addr(ble_addr_t *addr_out);
 
+//! Whether the ANCS session is on the connection to the given peer.
+bool ancs_is_connected_to_peer(const ble_addr_t *addr);
+
 //! Performs an action on a notification, an enum pbl_bt_ancs_action. Any task.
 void ancs_perform_action(uint32_t notification_uid, uint8_t action_id);

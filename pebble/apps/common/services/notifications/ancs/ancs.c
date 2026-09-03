@@ -1150,3 +1150,9 @@ bool ancs_get_peer_addr(ble_addr_t *addr_out) {
   *addr_out = desc.peer_id_addr;
   return true;
 }
+
+bool ancs_is_connected_to_peer(const ble_addr_t *addr) {
+  ble_addr_t peer_addr;
+
+  return addr && ancs_get_peer_addr(&peer_addr) && ble_addr_cmp(&peer_addr, addr) == 0;
+}

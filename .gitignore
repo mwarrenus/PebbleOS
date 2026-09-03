@@ -1,5 +1,6 @@
 build
 build-test
+build-qemu
 build-sdk
 /target
 /samples/**/Cargo.lock
