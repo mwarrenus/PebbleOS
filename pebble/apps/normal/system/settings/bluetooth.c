@@ -107,9 +107,15 @@ static int remote_comparator(void *remote_data, void *other_data) {
   StoredRemote *other = other_data;
   if (is_remote_connected(remote) != is_remote_connected(other)) {
     return is_remote_connected(remote) ? -1 : 1;
-  } else {
-    return strncmp(remote->name, other->name, sizeof(remote->name));
   }
+  if (pbl_bt_get_max_phones() > 1) {
+    int idx_remote = bt_bonding_get_pairing_index(&remote->ble.identity);
+    int idx_other = bt_bonding_get_pairing_index(&other->ble.identity);
+    if (idx_remote >= 0 && idx_other >= 0 && idx_remote != idx_other) {
+      return (idx_remote < idx_other) ? -1 : 1;
+    }
+  }
+  return strncmp(remote->name, other->name, sizeof(remote->name));
 }
 
 static void add_remote(SettingsBluetoothData *data, StoredRemote *remote) {
@@ -148,11 +154,13 @@ static void prv_add_ble_remote(const struct pbl_bt_bond_info *info, void *contex
     prv_copy_device_name_with_fallback(remote, name);
   }
 
+
   add_remote(data, remote);
 }
 
 static void prv_add_ble_remotes(SettingsBluetoothData *data) {
   pbl_bt_foreach_bond(prv_add_ble_remote, data);
+
 }
 
 static void prv_clear_remote_list(SettingsBluetoothData *data) {
@@ -190,6 +198,7 @@ void settings_bluetooth_update_remotes(SettingsBluetoothData *data) {
 //////////
 
 static SettingsBluetoothData *s_bluetooth_data;
+
 
 // Enable pairability while fewer than max_phones are paired, so another phone
 // can pair; release it once the limit is reached.
@@ -280,9 +289,15 @@ static void prv_draw_stored_remote_item_rect(GContext *ctx, const Layer *cell_la
     sub_box.size.h = subtitle_height + 4;
 
     const bool is_highlighted = menu_cell_layer_is_highlighted(cell_layer);
-    const GColor color = is_highlighted ? GColorWhite : GColorBlack;
-    graphics_context_set_text_color(ctx, color);
-    graphics_context_set_fill_color(ctx, color);
+    const GColor text_color = is_highlighted ? GColorWhite : GColorBlack;
+    GColor indicator_color = is_highlighted ? GColorWhite : GColorBlack;
+#if PBL_COLOR
+    if (!is_highlighted) {
+      indicator_color = GColorDarkGray;
+    }
+#endif
+    graphics_context_set_text_color(ctx, text_color);
+    graphics_context_set_fill_color(ctx, indicator_color);
 
     const int16_t pip_x = sub_box.origin.x;
     const int16_t pip_cy = sub_box.origin.y + (subtitle_height / 2);
@@ -623,15 +638,19 @@ static void prv_hide_cb(SettingsCallbacks *context) {
     data->did_enable_pairability = false;
   }
 
+  s_bluetooth_data = nullptr;
+
   pbl_wire_unsubscribe(&data->bt_state_subscriber);
   pbl_wire_unsubscribe(&data->bt_connection_subscriber);
   pbl_wire_unsubscribe(&data->bt_pairing_subscriber);
   pbl_wire_unsubscribe(&data->bt_peer_name_subscriber);
+
   app_focus_service_unsubscribe();
 }
 
 static void prv_deinit_cb(SettingsCallbacks *context) {
   SettingsBluetoothData *data = (SettingsBluetoothData *)context;
+
 
   pbl_i18n_free_all(data);
 
