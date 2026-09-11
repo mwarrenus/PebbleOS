@@ -37,6 +37,8 @@ CLI, one page per command, and `extending.md` for how to extend it),
 `docs/sdk/exporting.md` (SDK export machinery),
 `docs/development/emulation/emulator.md` (emulator workflow),
 `docs/development/tests/integration.md` (pytest suite on QEMU and devices).
+For a comprehensive architectural, subsystem, and developer guide, see
+[PEBBLEOS_GUIDE.md](PEBBLEOS_GUIDE.md).
 
 ## Code style
 
