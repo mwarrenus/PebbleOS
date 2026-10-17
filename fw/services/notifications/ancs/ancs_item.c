@@ -5,12 +5,14 @@
 
 #include <pbl/logging/logging.h>
 #include <pbl/services/i18n/i18n.h>
+#include <pbl/services/bluetooth/bluetooth_persistent_storage.h>
 #include <pbl/services/notifications/ancs/ancs_item.h>
 #include <pbl/services/notifications/ancs/ancs_notifications_util.h>
 #include <pbl/services/timeline/timeline_resources.h>
 #include <pbl/util/string.h>
 
 #include <applib/graphics/utf8.h>
+#include <comm/ble/kernel_le_client/ancs/ancs.h>
 #include <kernel/pbl_malloc.h>
 #include <resource/resource_storage_impl.h>
 
@@ -383,6 +385,16 @@ TimelineItem *ancs_item_create_and_populate(ANCSAttribute *notif_attributes[],
 
   size_t required_space_for_strings = 0;
 
+  uint8_t phone_idx = 0;
+  if (bt_persistent_storage_get_max_phones() > 1) {
+    pbl_bt_bonding_id_t bonding = ancs_get_bonding_id();
+    if (bonding == PBL_BT_BONDING_ID_INVALID) {
+      bonding = bt_persistent_storage_get_ble_ancs_bonding();
+    }
+    int idx = bt_persistent_storage_get_ble_pairing_index_by_id(bonding);
+    phone_idx = (idx == 0) ? 0 : 1;
+  }
+
   required_space_for_strings += prv_max_ellipsified_cstring_size(title);
   required_space_for_strings += prv_max_ellipsified_cstring_size(display_name);
   required_space_for_strings += prv_max_ellipsified_cstring_size(subtitle);
@@ -482,6 +494,7 @@ TimelineItem *ancs_item_create_and_populate(ANCSAttribute *notif_attributes[],
   }
 
   item->header.timestamp = timestamp;
+  item->header.phone_idx = phone_idx;
 
   prv_populate_attributes(item, &buffer, title, display_name, subtitle, message, app_id,
                           app_metadata, notif_prefs, has_multimedia);

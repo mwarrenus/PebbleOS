@@ -327,4 +327,20 @@ BlobDBDirtyItem *blob_db_get_dirty_list(BlobDBId db_id);
  */
 status_t blob_db_mark_synced(BlobDBId db_id, uint8_t *key, int key_len);
 
+struct CommSession;
+
+/**
+ * @brief Set the active CommSession for the current BlobDB operation.
+ *
+ * @param session Active session.
+ */
+void blob_db_set_active_session(struct CommSession *session);
+
+/**
+ * @brief Get the active CommSession for the current BlobDB operation.
+ *
+ * @return Active session or NULL.
+ */
+struct CommSession *blob_db_get_active_session(void);
+
 /** @} */

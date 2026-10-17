@@ -9,6 +9,7 @@
 
 // Stubs
 ////////////////////////////////////////////////////////////////
+
 #include <stubs_uuid.h>
 
 iOSNotifPrefs *ios_notif_pref_db_get_prefs(const uint8_t *app_id, int length) {

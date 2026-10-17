@@ -25,3 +25,7 @@ PBL_WEAK void notifications_migrate_timezone(const int new_tz_offset) {
 
 PBL_WEAK void notifications_add_notification(TimelineItem *notification) {
 }
+
+PBL_WEAK bool notifications_are_multi_phone_indicators_enabled(void) {
+  return false;
+}

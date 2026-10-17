@@ -239,6 +239,9 @@ typedef struct PBL_PACKED {
       uint8_t from_watch : 1;
       /** The notification was received through ANCS (iOS). */
       uint8_t ancs_notif : 1;
+      /** Indicates which connected phone sent this item (0 = Phone 1, 1 = Phone 2). */
+      uint8_t phone_idx : 1;
+      uint8_t reserved : 2;
     };
     /** All flags, see TimelineItemFlag. */
     uint8_t flags;
@@ -528,5 +531,18 @@ TimelineItemAction *timeline_item_action_group_find_reply_action(
  * @return true if it came from ANCS.
  */
 bool timeline_item_is_ancs_notif(const TimelineItem *item);
+
+/**
+ * @brief Return the 0-based phone index (0 for Phone 1, 1 for Phone 2) for the TimelineItem.
+ *
+ * @param item Item.
+ * @return 0 for Phone 1, 1 for Phone 2.
+ */
+static inline uint8_t timeline_item_get_phone_idx(const TimelineItem *item) {
+  if (!item) {
+    return 0;
+  }
+  return item->header.phone_idx;
+}
 
 /** @} */

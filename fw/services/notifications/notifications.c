@@ -2,10 +2,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <pbl/services/analytics/analytics.h>
+#include <pbl/services/bluetooth/bluetooth_persistent_storage.h>
 #include <pbl/services/notifications/notification_storage.h>
 #include <pbl/services/notifications/notifications.h>
 #include <pbl/services/vibes/vibe_intensity.h>
 #include <pbl/util/bitops.h>
+
+#include <comm/ble/gap_le_connect.h>
 
 #include <kernel/events.h>
 #include <kernel/pbl_malloc.h>
@@ -78,3 +81,12 @@ void notifications_add_notification(TimelineItem *notification) {
   *uuid = notification->header.id;
   notifications_handle_notification_added(uuid);
 }
+
+bool notifications_are_multi_phone_indicators_enabled(void) {
+#if defined(CONFIG_QEMU)
+  return (bt_persistent_storage_get_max_phones() > 1);
+#else
+  return (gap_le_connect_num_slave_connections() > 1);
+#endif
+}
+

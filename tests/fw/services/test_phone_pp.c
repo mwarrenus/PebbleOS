@@ -11,6 +11,11 @@
 #include <fake_system_task.h>
 #include <kernel/events.h>
 
+
+pbl_bt_bonding_id_t ppogatt_get_bonding_id_for_session(const CommSession *session) {
+  return PBL_BT_BONDING_ID_INVALID;
+}
+
 extern void phone_protocol_msg_callback(CommSession *session, const uint8_t *iter, size_t length);
 
 // Helpers

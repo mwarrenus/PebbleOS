@@ -19,6 +19,13 @@
 
 // Stubs
 ////////////////////////////////////////////////////////////////
+struct CommSession *blob_db_get_active_session(void) {
+  return nullptr;
+}
+
+pbl_bt_bonding_id_t ppogatt_get_bonding_id_for_session(const struct CommSession *session) {
+  return PBL_BT_BONDING_ID_INVALID;
+}
 
 void test_notif_db__initialize(void) {
   fake_spi_flash_init(0, 0x1000000);

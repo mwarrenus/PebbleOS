@@ -2,8 +2,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
+#include <comm/ble/kernel_le_client/ancs/ancs.h>
+#include <pbl/services/bluetooth/bluetooth_persistent_storage.h>
 #include <pbl/services/notifications/ancs/ancs_phone_call.h>
 #include <pbl/services/phone_call_util.h>
 #include <pbl/services/regular_timer.h>
@@ -60,7 +63,18 @@ void ancs_phone_call_handle_incoming(uint32_t uid, ANCSProperty properties,
   char caller_id_str[caller_id->length + 1];
   pbl_pstring16_to_cstring(&caller_id->pstr, caller_id_str);
   prv_strip_formatting_chars(caller_id_str);
-  PebblePhoneCaller *caller = phone_call_util_create_caller(caller_id_str, nullptr);
+  pbl_bt_bonding_id_t bonding = ancs_get_bonding_id();
+  if (bonding == PBL_BT_BONDING_ID_INVALID) {
+    bonding = bt_persistent_storage_get_ble_ancs_bonding();
+  }
+  const char *prefix = bt_persistent_storage_get_connection_marker_prefix(bonding);
+  char marked_caller_str[sizeof(caller_id_str) + 8];
+  const char *final_caller_str = caller_id_str;
+  if (prefix && prefix[0] != '\0') {
+    snprintf(marked_caller_str, sizeof(marked_caller_str), "%s%s", prefix, caller_id_str);
+    final_caller_str = marked_caller_str;
+  }
+  PebblePhoneCaller *caller = phone_call_util_create_caller(final_caller_str, nullptr);
 
   const bool ios_9 = (properties & ANCSProperty_iOS9);
 

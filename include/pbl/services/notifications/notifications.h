@@ -145,4 +145,11 @@ void notifications_migrate_timezone(const int new_tz_offset);
  */
 void notifications_add_notification(TimelineItem *notification);
 
+/**
+ * @brief Returns true if visual indicators should be displayed for multi-phone disambiguation.
+ *
+ * @return true if indicators should be displayed.
+ */
+bool notifications_are_multi_phone_indicators_enabled(void);
+
 /** @} */
