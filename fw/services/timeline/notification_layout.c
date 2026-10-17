@@ -5,6 +5,7 @@
 #include <pbl/services/clock.h>
 #include <pbl/services/notifications/alerts_preferences_private.h>
 #include <pbl/services/notifications/notification_image.h>
+#include <pbl/services/notifications/notifications.h>
 #include <pbl/services/timeline/notification_jumboji_table.h>
 #include <pbl/services/timeline/notification_layout.h>
 #include <pbl/services/timeline/timeline_resources.h>
@@ -598,6 +599,27 @@ static PBL_NOINLINE void prv_card_render_internal(NotificationLayout *layout, GC
 #else
     static const GRect banner_box = {.size = {DISP_COLS, LAYOUT_BANNER_HEIGHT_RECT}};
     graphics_fill_rect(ctx, &banner_box);
+
+    if (notifications_are_multi_phone_indicators_enabled()) {
+      const uint8_t phone_idx = timeline_item_get_phone_idx(layout->info.item);
+      const GColor indicator_color = gcolor_legible_over(colors->bg_color);
+      graphics_context_set_fill_color(ctx, indicator_color);
+
+      const int16_t pip_x = DISP_COLS - 10;
+      const int16_t pip_cy = LAYOUT_BANNER_HEIGHT_RECT / 2;
+
+      if (phone_idx == 0) {
+        // Phone 1: single pip / dot
+        const GRect pip = GRect(pip_x, pip_cy - 1, 3, 3);
+        graphics_fill_rect(ctx, &pip);
+      } else if (phone_idx == 1) {
+        // Phone 2: double vertical pips / dots
+        const GRect pip1 = GRect(pip_x, pip_cy - 4, 3, 3);
+        const GRect pip2 = GRect(pip_x, pip_cy + 2, 3, 3);
+        graphics_fill_rect(ctx, &pip1);
+        graphics_fill_rect(ctx, &pip2);
+      }
+    }
 #endif
   }
 

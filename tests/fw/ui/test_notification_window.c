@@ -24,6 +24,7 @@
 #include <stubs_buffer.h>
 #include <stubs_imaging.h>
 
+
 // Local replacements for stubs_alerts_preferences.h so the notification status
 // bar style is settable per test (a strong override cannot share a TU with the
 // header's PBL_WEAK definition).
