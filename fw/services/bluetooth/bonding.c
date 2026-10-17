@@ -58,8 +58,18 @@ void pbl_bt_cb_handle_create_bonding(const struct pbl_bt_bonding *bonding,
   if (flags) {
     PBL_LOG_INFO("flags: 0x02%x", flags);
   }
+  char name_buf[PBL_BT_DEVICE_NAME_BUFFER_SIZE] = {0};
+  const char *device_name = nullptr;
+  bt_lock();
+  GAPLEConnection *connection = gap_le_connection_by_addr(addr);
+  if (connection && connection->device_name && connection->device_name[0] != '\0') {
+    strncpy(name_buf, connection->device_name, sizeof(name_buf) - 1);
+    device_name = name_buf;
+  }
+  bt_unlock();
+
   pbl_bt_bonding_id_t bonding_id = bt_persistent_storage_store_ble_pairing(
-      &bonding->pairing_info, bonding->is_gateway, nullptr, should_pin_address, flags);
+      &bonding->pairing_info, bonding->is_gateway, device_name, should_pin_address, flags);
   if (bonding_id == PBL_BT_BONDING_ID_INVALID) {
     PBL_LOG_ERR("Failed to persist new bonding");
     return;

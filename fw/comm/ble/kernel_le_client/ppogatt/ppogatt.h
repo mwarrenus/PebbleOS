@@ -47,3 +47,9 @@ void ppogatt_destroy(void);
 
 //! Interface for analytics
 void ppogatt_reset_disconnect_counter(void);
+
+typedef struct CommSession CommSession;
+
+//! Returns the bonding ID associated with the given CommSession, or PBL_BT_BONDING_ID_INVALID
+pbl_bt_bonding_id_t ppogatt_get_bonding_id_for_session(const CommSession *session);
+

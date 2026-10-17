@@ -20,6 +20,8 @@
 #include <pbl/kernel/compiler.h>
 #include <pbl/kernel/fatal.h>
 #include <pbl/logging/logging.h>
+#include <pbl/services/bluetooth/bluetooth_persistent_storage.h>
+#include <pbl/util/size.h>
 
 #include <comm/ble/gap_le_connect.h>
 #include <comm/ble/gap_le_slave_reconnect.h>
@@ -430,21 +432,38 @@ static void prv_handle_connection_event(const PebbleBLEConnectionEvent *event) {
 #endif
     ppogatt_create();
 
-    gap_le_slave_reconnect_stop();
+    if (gap_le_connect_is_max_slave_connections_reached()) {
+      gap_le_slave_reconnect_stop();
+    } else {
+      gap_le_slave_reconnect_start();
+    }
     gatt_client_discovery_discover_all(&device);
 
   } else {
     PBL_LOG_DBG("Disconnected from Gateway!");
-    ppogatt_destroy();
+    if (gap_le_connect_num_slave_connections() == 0) {
+      ppogatt_destroy();
 #if defined(CONFIG_BT_AMS_CLIENT)
-    ams_destroy();
+      ams_destroy();
 #endif
 #if defined(CONFIG_BT_ANCS_CLIENT)
-    ancs_destroy();
+      ancs_destroy();
 #endif
-    app_launch_handle_disconnection();
+      app_launch_handle_disconnection();
+      gatt_client_op_cleanup();
+    } else {
+#if defined(CONFIG_BT_ANCS_CLIENT)
+      if (ancs_is_connected_to_device(&device)) {
+        ancs_invalidate_all_references();
+      }
+#endif
+#if defined(CONFIG_BT_AMS_CLIENT)
+      if (ams_is_connected_to_device(&device)) {
+        ams_invalidate_all_references();
+      }
+#endif
+    }
     gap_le_slave_reconnect_start();
-    gatt_client_op_cleanup();
   }
 }
 
@@ -499,14 +518,35 @@ void kernel_le_client_handle_bonding_change(pbl_bt_bonding_id_t bonding, BtPersi
   }
 }
 
+#define MAX_GATEWAY_BONDINGS (8)
+
+typedef struct {
+  pbl_bt_bonding_id_t ids[MAX_GATEWAY_BONDINGS];
+  size_t count;
+} CollectBondingIdsData;
+
+static void prv_collect_bonding_ids_cb(struct pbl_bt_device_internal *device,
+                                       struct pbl_bt_sm_key *irk,
+                                       const char *name,
+                                       pbl_bt_bonding_id_t *bonding_id,
+                                       void *context) {
+  CollectBondingIdsData *data = context;
+  if (bonding_id && *bonding_id != PBL_BT_BONDING_ID_INVALID &&
+      data->count < ARRAY_LENGTH(data->ids)) {
+    data->ids[data->count++] = *bonding_id;
+  }
+}
+
 // -------------------------------------------------------------------------------------------------
 void kernel_le_client_init(void) {
   // Reset analytics
   ppogatt_reset_disconnect_counter();
 
-  pbl_bt_bonding_id_t gateway_bonding = bt_persistent_storage_get_ble_ancs_bonding();
-  if (gateway_bonding != PBL_BT_BONDING_ID_INVALID) {
-    prv_connect_gateway_bonding(gateway_bonding);
+  CollectBondingIdsData data = {0};
+  bt_persistent_storage_for_each_ble_pairing(prv_collect_bonding_ids_cb, &data);
+
+  for (size_t i = 0; i < data.count; ++i) {
+    prv_connect_gateway_bonding(data.ids[i]);
   }
 }
 

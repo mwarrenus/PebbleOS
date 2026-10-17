@@ -538,11 +538,16 @@ static void prv_handle_update(const AMSEntityUpdateNotification *update,
 // Interface towards kernel_le_client.c
 
 void ams_create(void) {
-  PBL_ASSERTN(!s_ams_client);
+  if (s_ams_client != NULL) {
+    return;
+  }
   s_ams_client = (AMSClient *)kernel_zalloc_check(sizeof(AMSClient));
 }
 
 void ams_invalidate_all_references(void) {
+  if (!s_ams_client) {
+    return;
+  }
   // We've gotten new characteristic references,
   // this means the old ones will have been unsubscribed, so we're disconnected from AMS:
   prv_set_connected(false);
@@ -604,10 +609,15 @@ bool ams_can_handle_characteristic(pbl_bt_characteristic_t characteristic) {
 
 void ams_handle_subscribe(pbl_bt_characteristic_t subscribed_characteristic,
                           BLESubscription subscription_type, enum pbl_bt_gatt_error error) {
+  if (!s_ams_client) {
+    return;
+  }
   AMSCharacteristic characteristic_id = prv_get_id_for_characteristic(subscribed_characteristic);
   if (characteristic_id != AMSCharacteristicEntityUpdate) {
     // Only Entity Update characteristic is expected to be subscribed to
-    pbl_panic();
+    PBL_LOG_WRN("Unexpected AMS subscription confirmation for charx %u (id=%d)",
+                (unsigned int)subscribed_characteristic, characteristic_id);
+    return;
   }
 
   if (error != PBL_BT_GATT_ERROR_SUCCESS) {
@@ -699,3 +709,18 @@ bool ams_is_registered_for_all_entity_updates(void) {
   }
   return (s_ams_client->next_entity_to_register == AMSEntityIDInvalid);
 }
+
+bool ams_is_connected_to_device(const struct pbl_bt_device_internal *device) {
+  if (!s_ams_client || !device) {
+    return false;
+  }
+  for (int c = 0; c < NumAMSCharacteristic; ++c) {
+    pbl_bt_characteristic_t charx = s_ams_client->characteristics[c];
+    if (charx != PBL_BT_CHARACTERISTIC_INVALID) {
+      struct pbl_bt_device_internal ams_dev = gatt_client_characteristic_get_device(charx);
+      return bt_device_internal_equal(&ams_dev, device);
+    }
+  }
+  return false;
+}
+

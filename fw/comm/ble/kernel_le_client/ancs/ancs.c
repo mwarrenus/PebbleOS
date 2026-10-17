@@ -10,6 +10,7 @@
 
 #include <string.h>
 
+#include <pbl/btutil/bt_device.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/compiler.h>
 #include <pbl/kernel/fatal.h>
@@ -22,8 +23,11 @@
 #include <pbl/util/testing.h>
 #include <pbl/util/units.h>
 
+#include <comm/ble/gap_le_connection.h>
+#include <comm/ble/gatt_client_accessors.h>
 #include <comm/ble/gatt_client_operations.h>
 #include <comm/ble/gatt_client_subscriptions.h>
+#include <comm/bt_lock.h>
 #include <kernel/event_loop.h>
 #include <kernel/pbl_malloc.h>
 #include <system/hexdump.h>
@@ -956,11 +960,16 @@ static void prv_put_ancs_disconnected_event(void) {
 // Catching the subscription (CCCD write) confirmation for analytics purposes:
 void ancs_handle_subscribe(pbl_bt_characteristic_t subscribed_characteristic,
                            BLESubscription subscription_type, enum pbl_bt_gatt_error error) {
+  if (!s_ancs_client) {
+    return;
+  }
   ANCSCharacteristic characteristic_id = prv_get_id_for_characteristic(subscribed_characteristic);
   if (characteristic_id != ANCSCharacteristicNotification &&
       characteristic_id != ANCSCharacteristicData) {
     // Only Notification and Data characteristics are expected to be subscribed to
-    pbl_panic();
+    PBL_LOG_WRN("Unexpected ANCS subscription confirmation for charx %u (id=%d)",
+                (unsigned int)subscribed_characteristic, characteristic_id);
+    return;
   }
 
   if (error == PBL_BT_GATT_ERROR_SUCCESS) {
@@ -976,6 +985,9 @@ void ancs_handle_subscribe(pbl_bt_characteristic_t subscribed_characteristic,
 }
 
 void ancs_invalidate_all_references(void) {
+  if (!s_ancs_client) {
+    return;
+  }
   for (int c = 0; c < NumANCSCharacteristic; c++) {
     s_ancs_client->characteristics[c] = PBL_BT_CHARACTERISTIC_INVALID;
   }
@@ -991,6 +1003,9 @@ void ancs_handle_service_removed(pbl_bt_characteristic_t *characteristics,
 }
 
 void ancs_handle_service_discovered(pbl_bt_characteristic_t *characteristics) {
+  if (!s_ancs_client) {
+    return;
+  }
   PBL_LOG_DBG("In ANCS service discovery CB");
   PBL_ASSERTN(characteristics); // should only be called if we found something!
 
@@ -1123,6 +1138,9 @@ static void prv_handle_ds_notification(uint32_t length, const uint8_t *data) {
 
 void ancs_handle_read_or_notification(pbl_bt_characteristic_t characteristic, const uint8_t *value,
                                       size_t value_length, enum pbl_bt_gatt_error error) {
+  if (!s_ancs_client) {
+    return;
+  }
   if (error != PBL_BT_GATT_ERROR_SUCCESS) {
     PBL_LOG_ERR("Read or notification error: %d", error);
     prv_reset_due_to_bt_error();
@@ -1139,7 +1157,9 @@ void ancs_handle_read_or_notification(pbl_bt_characteristic_t characteristic, co
       handler = prv_handle_ds_notification;
       break;
     default:
-      pbl_panic();
+      PBL_LOG_WRN("Received ANCS notification for unexpected charx %u (id=%d)",
+                  (unsigned int)characteristic, characteristic_id);
+      return;
   }
   handler(value_length, value);
 }
@@ -1149,6 +1169,9 @@ void ancs_handle_read_or_notification(pbl_bt_characteristic_t characteristic, co
 
 void ancs_handle_write_response(pbl_bt_characteristic_t characteristic,
                                 enum pbl_bt_gatt_error error) {
+  if (!s_ancs_client) {
+    return;
+  }
   if (error == ANCS_INVALID_PARAM) {
     if (s_ancs_client->state == ANCSClientStateAliveCheck) {
       // We got a response so cancel the response wait timer and setup another check.
@@ -1247,8 +1270,9 @@ void ancs_perform_action(uint32_t notification_uid, uint8_t action_id) {
 }
 
 void ancs_handle_ios9_or_newer_detected(void) {
-  // The ANCSClient is created as soon as the gateway is connected (see kernel_le_client.c).
-  PBL_ASSERTN(s_ancs_client);
+  if (!s_ancs_client) {
+    return;
+  }
   s_ancs_client->version = ANCSVersion_iOS9OrNewer;
 }
 
@@ -1256,7 +1280,9 @@ void ancs_handle_ios9_or_newer_detected(void) {
 // Lifecycle
 
 void ancs_create(void) {
-  PBL_ASSERTN(s_ancs_client == nullptr);
+  if (s_ancs_client != nullptr) {
+    return;
+  }
   s_ancs_client = (ANCSClient *)kernel_zalloc_check(sizeof(ANCSClient));
   pbl_buffer_init(&s_ancs_client->reassembly_ctx.buffer,
                   sizeof(s_ancs_client->reassembly_ctx.buffer_storage));
@@ -1277,3 +1303,38 @@ void ancs_destroy(void) {
   s_ancs_client = nullptr;
   prv_put_ancs_disconnected_event();
 }
+
+bool ancs_is_connected_to_device(const struct pbl_bt_device_internal *device) {
+  if (!s_ancs_client || !device) {
+    return false;
+  }
+  for (int c = 0; c < NumANCSCharacteristic; ++c) {
+    pbl_bt_characteristic_t charx = s_ancs_client->characteristics[c];
+    if (charx != PBL_BT_CHARACTERISTIC_INVALID) {
+      struct pbl_bt_device_internal ancs_dev = gatt_client_characteristic_get_device(charx);
+      return bt_device_internal_equal(&ancs_dev, device);
+    }
+  }
+  return false;
+}
+
+pbl_bt_bonding_id_t ancs_get_bonding_id(void) {
+  if (!s_ancs_client) {
+    return PBL_BT_BONDING_ID_INVALID;
+  }
+  bt_lock();
+  pbl_bt_bonding_id_t bonding_id = PBL_BT_BONDING_ID_INVALID;
+  for (int c = 0; c < NumANCSCharacteristic; ++c) {
+    pbl_bt_characteristic_t charx = s_ancs_client->characteristics[c];
+    if (charx != PBL_BT_CHARACTERISTIC_INVALID) {
+      GAPLEConnection *conn = gatt_client_characteristic_get_connection(charx);
+      if (conn && conn->bonding_id != PBL_BT_BONDING_ID_INVALID) {
+        bonding_id = conn->bonding_id;
+        break;
+      }
+    }
+  }
+  bt_unlock();
+  return bonding_id;
+}
+

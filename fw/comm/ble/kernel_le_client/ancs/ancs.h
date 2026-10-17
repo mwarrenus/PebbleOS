@@ -77,3 +77,10 @@ void ancs_perform_action(uint32_t notification_uid, uint8_t action_id);
 
 //! Called by kernel_le_client/dis/dis.c
 void ancs_handle_ios9_or_newer_detected(void);
+
+//! Checks whether the ANCS client is currently connected to the specified device.
+bool ancs_is_connected_to_device(const struct pbl_bt_device_internal *device);
+
+//! Gets the bonding ID of the connection hosting ANCS, or PBL_BT_BONDING_ID_INVALID if none.
+pbl_bt_bonding_id_t ancs_get_bonding_id(void);
+

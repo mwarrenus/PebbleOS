@@ -93,3 +93,7 @@ const char *ams_music_server_debug_name(void);
 //! For testing purposes.
 //! @return Whether AMS has registered itself for updates of all entities (Player, Queue and Track).
 bool ams_is_registered_for_all_entity_updates(void);
+
+//! Checks whether the AMS client is currently connected to the specified device.
+bool ams_is_connected_to_device(const struct pbl_bt_device_internal *device);
+

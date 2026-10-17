@@ -16,6 +16,22 @@
 // Stubs
 ///////////////////////////////////////////////////////////
 
+static GAPLEConnection s_fake_connection = {
+  .bonding_id = 1,
+};
+
+GAPLEConnection *gatt_client_characteristic_get_connection(pbl_bt_characteristic_t characteristic_ref) {
+  return &s_fake_connection;
+}
+
+struct pbl_bt_device_internal gatt_client_characteristic_get_device(
+    pbl_bt_characteristic_t characteristic_ref) {
+  return (struct pbl_bt_device_internal){
+    .address.octets = {
+      0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+    },
+  };
+}
 void launcher_task_add_callback(void (*callback)(void *data), void *data) {
   callback(data);
 }

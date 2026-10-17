@@ -1029,9 +1029,10 @@ void ppogatt_create(void) {
   bt_lock();
   {
     PBL_ASSERT_TASK(PebbleTask_KernelMain);
-    PBL_ASSERTN(!s_ppogatt_head);
-    s_timer_ticks = 0;
-    s_rediscovery_requested_this_connection = false;
+    if (!s_ppogatt_head) {
+      s_timer_ticks = 0;
+      s_rediscovery_requested_this_connection = false;
+    }
   }
   bt_unlock();
 }
@@ -1846,3 +1847,26 @@ void ppogatt_trigger_rx_ack_send_timeout(void) {
     client = (PPoGATTClient *)client->node.next;
   }
 }
+
+pbl_bt_bonding_id_t ppogatt_get_bonding_id_for_session(const CommSession *session) {
+  if (!session) {
+    return PBL_BT_BONDING_ID_INVALID;
+  }
+  bt_lock();
+  PPoGATTClient *client = s_ppogatt_head;
+  while (client) {
+    if (client->session == session) {
+      GAPLEConnection *conn =
+          (client->role == PPoGATTRoleReversed)
+              ? client->rev.connection
+              : gatt_client_characteristic_get_connection(client->characteristics.data);
+      pbl_bt_bonding_id_t bonding = conn ? conn->bonding_id : PBL_BT_BONDING_ID_INVALID;
+      bt_unlock();
+      return bonding;
+    }
+    client = (PPoGATTClient *)client->node.next;
+  }
+  bt_unlock();
+  return PBL_BT_BONDING_ID_INVALID;
+}
+

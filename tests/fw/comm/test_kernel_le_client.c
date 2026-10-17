@@ -22,10 +22,18 @@ void ams_create(void) {
 void ams_destroy(void) {
 }
 
+bool ams_is_connected_to_device(const struct pbl_bt_device_internal *device) {
+  return false;
+}
+
 void ancs_create(void) {
 }
 
 void ancs_destroy(void) {
+}
+
+bool ancs_is_connected_to_device(const struct pbl_bt_device_internal *device) {
+  return false;
 }
 
 void app_launch_handle_disconnection(void) {
@@ -33,6 +41,11 @@ void app_launch_handle_disconnection(void) {
 
 pbl_bt_bonding_id_t bt_persistent_storage_get_ble_ancs_bonding(void) {
   return 1;
+}
+
+void bt_persistent_storage_for_each_ble_pairing(BtPersistBondingDBEachBLE cb, void *context) {
+  pbl_bt_bonding_id_t bonding = 1;
+  cb(NULL, NULL, NULL, &bonding, context);
 }
 
 bool bt_persistent_storage_is_ble_ancs_bonding(pbl_bt_bonding_id_t bonding) {
@@ -65,6 +78,14 @@ enum pbl_bt_errno gap_le_connect_connect_by_bonding(pbl_bt_bonding_id_t bonding_
 }
 
 void gap_le_slave_reconnect_start(void) {
+}
+
+bool gap_le_connect_is_max_slave_connections_reached(void) {
+  return false;
+}
+
+uint8_t gap_le_connect_num_slave_connections(void) {
+  return 0;
 }
 
 static int s_reconnect_stop_count;
@@ -123,6 +144,10 @@ void gatt_client_op_cleanup(void) {
 }
 
 void ppogatt_reset_disconnect_counter(void) {
+}
+
+pbl_bt_bonding_id_t ppogatt_get_bonding_id_for_session(const CommSession *session) {
+  return PBL_BT_BONDING_ID_INVALID;
 }
 
 // Fakes & Helpers

@@ -26,6 +26,12 @@ void gap_le_connect_deinit(void);
 
 bool gap_le_connect_is_connected_as_slave(void);
 
+uint8_t gap_le_connect_num_slave_connections(void);
+
+bool gap_le_connect_is_max_slave_connections_reached(void);
+
+void gap_le_connect_enforce_max_slave_connections(void);
+
 void gap_le_connect_handle_bonding_change(pbl_bt_bonding_id_t bonding, BtPersistBondingOp op);
 
 enum pbl_bt_errno gap_le_connect_connect(const struct pbl_bt_device_internal *device,

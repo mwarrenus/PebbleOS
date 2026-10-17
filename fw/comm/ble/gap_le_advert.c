@@ -594,7 +594,10 @@ void gap_le_advert_handle_connect_as_slave(void) {
     s_is_advertising = false;
     prv_analytics_stop_timers();
 
-    s_is_connected = true;
+    s_is_connected = gap_le_connect_is_max_slave_connections_reached();
+    if (!s_is_connected) {
+      prv_perform_next_job(true /* force refresh */);
+    }
   }
 unlock:
   bt_unlock();
@@ -608,7 +611,7 @@ void gap_le_advert_handle_disconnect_as_slave(void) {
       goto unlock;
     }
 
-    s_is_connected = false;
+    s_is_connected = gap_le_connect_is_max_slave_connections_reached();
 
     // Call prv_perform_next_job() to trigger refreshing the configuration of
     // the controller: it can advertise connectable packets again.

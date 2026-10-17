@@ -75,9 +75,16 @@ enum pbl_bt_attribute_property gatt_client_characteristic_get_properties(
 
 pbl_bt_service_t gatt_client_characteristic_get_service(pbl_bt_characteristic_t characteristic);
 
+typedef struct GAPLEConnection GAPLEConnection;
+
+//! @see ble_characteristic_get_device
 struct pbl_bt_device_internal gatt_client_characteristic_get_device(
     pbl_bt_characteristic_t characteristic);
 
+//! Must be called with bt_lock held.
+GAPLEConnection *gatt_client_characteristic_get_connection(pbl_bt_characteristic_t characteristic);
+
+//! @see ble_characteristic_get_descriptors
 uint8_t gatt_client_characteristic_get_descriptors(pbl_bt_characteristic_t characteristic,
                                                    pbl_bt_descriptor_t descriptors_out[],
                                                    uint8_t num_descriptors);
