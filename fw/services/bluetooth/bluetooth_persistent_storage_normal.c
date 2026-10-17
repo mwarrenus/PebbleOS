@@ -15,6 +15,7 @@
 #include <pbl/services/settings/settings_file.h>
 #include <pbl/services/shared_prf_storage/shared_prf_storage.h>
 #include <pbl/util/math.h>
+#include <pbl/util/size.h>
 #include <pbl/util/string.h>
 
 #include <comm/ble/gap_le_connect.h>
@@ -101,6 +102,8 @@ static const char AIRPLANE_MODE_KEY[] = "AIRPLANE_MODE";
 static const char SYSTEM_CAPABILITIES_KEY[] = "SYSTEM_CAPABILITIES";
 //! This key is used to access the BLE address that can be used for address pinning.
 static const char BLE_PINNED_ADDRESS_KEY[] = "BLE_PINNED_ADDRESS";
+//! This key is used to access a uint8_t which stores the max phones allowed setting (1 or 2)
+static const char MAX_PHONES_KEY[] = "MAX_PHONES";
 
 static uint8_t s_bt_persistent_storage_updates = 0;
 
@@ -628,19 +631,25 @@ static void prv_delete_other_ble_bondings(pbl_bt_bonding_id_t keep_id) {
   }
 }
 
-typedef struct {
-  pbl_bt_bonding_id_t key_out;
-  uint32_t last_modified_out;
-  uint8_t ble_count;
-} MostRecentBleItrData;
+#define BT_BONDING_PRUNE_MAX 8
 
-static bool prv_find_most_recent_ble_bonding_itr(SettingsFile *file, SettingsRecordInfo *info,
-                                                 void *context) {
+typedef struct {
+  pbl_bt_bonding_id_t id;
+  uint32_t last_modified;
+} BleBondingEntry;
+
+typedef struct {
+  BleBondingEntry bondings[BT_BONDING_PRUNE_MAX];
+  uint8_t count;
+} CollectAllBleItrData;
+
+static bool prv_collect_all_ble_bondings_itr(SettingsFile *file, SettingsRecordInfo *info,
+                                             void *context) {
   if (info->val_len == 0 || info->key_len != sizeof(pbl_bt_bonding_id_t)) {
     return true;
   }
 
-  MostRecentBleItrData *itr_data = context;
+  CollectAllBleItrData *itr_data = context;
 
   BtPersistBondingData stored_data;
   info->get_val(file, (uint8_t *)&stored_data, MIN((unsigned)info->val_len, sizeof(stored_data)));
@@ -651,33 +660,35 @@ static bool prv_find_most_recent_ble_bonding_itr(SettingsFile *file, SettingsRec
   pbl_bt_bonding_id_t key;
   info->get_key(file, (uint8_t *)&key, info->key_len);
 
-  itr_data->ble_count++;
-  if (itr_data->key_out == PBL_BT_BONDING_ID_INVALID ||
-      info->last_modified > itr_data->last_modified_out) {
-    itr_data->key_out = key;
-    itr_data->last_modified_out = info->last_modified;
+  if (itr_data->count < ARRAY_LENGTH(itr_data->bondings)) {
+    itr_data->bondings[itr_data->count].id = key;
+    itr_data->bondings[itr_data->count].last_modified = info->last_modified;
+    itr_data->count++;
   }
   return true;
 }
 
-//! If the bonding DB contains multiple BLE pairings (e.g. left over from an older firmware that
-//! allowed more than one, or from a PRF pairing merged on top of an existing one), keep the most
-//! recently modified entry and drop the rest.
 static void prv_prune_stale_ble_bondings(void) {
-  MostRecentBleItrData itr_data = {
-    .key_out = PBL_BT_BONDING_ID_INVALID,
-    .last_modified_out = 0,
-    .ble_count = 0,
-  };
-  prv_file_each(prv_find_most_recent_ble_bonding_itr, &itr_data);
+  const uint8_t max_phones = bt_persistent_storage_get_max_phones();
+  CollectAllBleItrData itr_data = {.count = 0};
+  prv_file_each(prv_collect_all_ble_bondings_itr, &itr_data);
 
-  if (itr_data.ble_count <= 1 || itr_data.key_out == PBL_BT_BONDING_ID_INVALID) {
-    return;
+  while (itr_data.count > max_phones) {
+    uint8_t oldest_idx = 0;
+    for (uint8_t i = 1; i < itr_data.count; i++) {
+      if (itr_data.bondings[i].last_modified < itr_data.bondings[oldest_idx].last_modified) {
+        oldest_idx = i;
+      }
+    }
+
+    PBL_LOG_INFO("Removing stale BLE bonding %d (max %u)",
+                 itr_data.bondings[oldest_idx].id, max_phones);
+    prv_delete_ble_pairing_by_id(itr_data.bondings[oldest_idx].id);
+
+    // Remove it from our tracking array by swapping with the last element
+    itr_data.bondings[oldest_idx] = itr_data.bondings[itr_data.count - 1];
+    itr_data.count--;
   }
-
-  PBL_LOG_INFO("Found %u BLE bondings at boot, keeping most recent (id %d)", itr_data.ble_count,
-               itr_data.key_out);
-  prv_delete_other_ble_bondings(itr_data.key_out);
 }
 
 //! For unit testing
@@ -760,10 +771,11 @@ pbl_bt_bonding_id_t bt_persistent_storage_store_ble_pairing(
 
   prv_call_ble_bonding_change_handlers(key, op);
 
-  // We only support a single BLE pairing at a time. Drop any previous BLE bonding so that
-  // re-pairing with a different phone (or merging a PRF pairing) replaces the old one instead of
-  // leaving it behind and forcing the user to forget it manually.
-  prv_delete_other_ble_bondings(key);
+  // If adding this new pairing pushes us over the limit, prune the oldest ones to make
+  // room. This ensures that re-pairing with a different phone (or merging a PRF pairing)
+  // replaces the oldest one instead of leaving it behind and forcing the user to forget
+  // it manually.
+  prv_prune_stale_ble_bondings();
 
   return key;
 }
@@ -1152,6 +1164,45 @@ void bt_persistent_storage_for_each_ble_pairing(BtPersistBondingDBEachBLE cb, vo
   prv_file_each(prv_ble_pairing_internal_for_each_itr, &internal_itr_data);
 }
 
+typedef struct {
+  pbl_bt_bonding_id_t target_id;
+  int current_idx;
+  int found_idx;
+} FindBlePairingIndexData;
+
+static void prv_find_ble_pairing_index_cb(struct pbl_bt_device_internal *device,
+                                          struct pbl_bt_sm_key *irk, const char *name,
+                                          pbl_bt_bonding_id_t *id, void *context) {
+  FindBlePairingIndexData *data = (FindBlePairingIndexData *)context;
+  if (*id == data->target_id) {
+    data->found_idx = data->current_idx;
+  }
+  data->current_idx++;
+}
+
+int bt_persistent_storage_get_ble_pairing_index_by_id(pbl_bt_bonding_id_t bonding_id) {
+  if (bonding_id == PBL_BT_BONDING_ID_INVALID) {
+    return -1;
+  }
+  FindBlePairingIndexData data = {
+    .target_id = bonding_id,
+    .current_idx = 0,
+    .found_idx = -1,
+  };
+  bt_persistent_storage_for_each_ble_pairing(prv_find_ble_pairing_index_cb, &data);
+  return data.found_idx;
+}
+
+const char *bt_persistent_storage_get_connection_marker_prefix(pbl_bt_bonding_id_t bonding_id) {
+  const int idx = bt_persistent_storage_get_ble_pairing_index_by_id(bonding_id);
+  if (idx == 0) {
+    return "(1) ";
+  } else if (idx == 1) {
+    return "(2) ";
+  }
+  return "";
+}
+
 static void prv_register_bondings_for_each_ble_cb(pbl_bt_bonding_id_t key,
                                                   BtPersistBondingData *stored_data,
                                                   void *context) {
@@ -1375,6 +1426,23 @@ bool bt_persistent_storage_get_airplane_mode_enabled(void) {
 void bt_persistent_storage_set_airplane_mode_enabled(bool new_state) {
   prv_file_set(&AIRPLANE_MODE_KEY, sizeof(AIRPLANE_MODE_KEY), &new_state, sizeof(bool));
 }
+
+uint8_t bt_persistent_storage_get_max_phones(void) {
+  uint8_t val = 1;
+  int read_size = prv_file_get(&MAX_PHONES_KEY, sizeof(MAX_PHONES_KEY), &val, sizeof(val));
+  if (!read_size || (val != 1 && val != 2)) {
+    return 1;
+  }
+  return val;
+}
+
+void bt_persistent_storage_set_max_phones(uint8_t max_phones) {
+  if (max_phones != 1 && max_phones != 2) {
+    return;
+  }
+  prv_file_set(&MAX_PHONES_KEY, sizeof(MAX_PHONES_KEY), &max_phones, sizeof(max_phones));
+}
+
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 //! Remote Device Info

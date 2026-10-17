@@ -96,6 +96,7 @@ void fake_bt_persistent_storage_reset(void) {
   }
   s_head = nullptr;
   s_next_id = 1;
+  s_max_phones = 1;
 }
 
 bool bt_persistent_storage_get_root_key(enum pbl_bt_sm_root_key_type key_type,
@@ -106,3 +107,45 @@ bool bt_persistent_storage_get_root_key(enum pbl_bt_sm_root_key_type key_type,
 void bt_persistent_storage_set_root_keys(struct pbl_bt_sm_key *keys_in) {
   return;
 }
+
+static uint8_t s_max_phones = 1;
+
+uint8_t bt_persistent_storage_get_max_phones(void) {
+  return s_max_phones;
+}
+
+void bt_persistent_storage_set_max_phones(uint8_t max_phones) {
+  s_max_phones = max_phones;
+}
+
+void bt_persistent_storage_for_each_ble_pairing(BtPersistBondingDBEachBLE cb, void *context) {
+  FakeBonding *bonding = s_head;
+  while (bonding) {
+    cb(&bonding->device, &bonding->irk, bonding->name, &bonding->id, context);
+    bonding = (FakeBonding *)bonding->node.next;
+  }
+}
+
+int bt_persistent_storage_get_ble_pairing_index_by_id(pbl_bt_bonding_id_t bonding_id) {
+  int idx = 0;
+  FakeBonding *bonding = s_head;
+  while (bonding) {
+    if (bonding->id == bonding_id) {
+      return idx;
+    }
+    idx++;
+    bonding = (FakeBonding *)bonding->node.next;
+  }
+  return -1;
+}
+
+const char *bt_persistent_storage_get_connection_marker_prefix(pbl_bt_bonding_id_t bonding_id) {
+  int idx = bt_persistent_storage_get_ble_pairing_index_by_id(bonding_id);
+  if (idx == 0) {
+    return "(1) ";
+  } else if (idx == 1) {
+    return "(2) ";
+  }
+  return "";
+}
+

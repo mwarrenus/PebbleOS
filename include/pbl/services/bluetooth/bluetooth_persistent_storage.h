@@ -344,4 +344,34 @@ void bt_persistent_storage_delete_all_pairings(void);
 int bt_persistent_storage_get_raw_data(const void *key, size_t key_len, void *data_out,
                                        size_t buf_len);
 
+/**
+ * @brief Get the maximum number of connected phones allowed (1 or 2).
+ *
+ * @return Max phones allowed setting (1 or 2).
+ */
+uint8_t bt_persistent_storage_get_max_phones(void);
+
+/**
+ * @brief Set the maximum number of connected phones allowed (1 or 2).
+ *
+ * @param max_phones Max phones allowed setting (1 or 2).
+ */
+void bt_persistent_storage_set_max_phones(uint8_t max_phones);
+
+/**
+ * @brief Get the 0-based index of a BLE pairing in the persistent database.
+ *
+ * @param bonding_id Bonding ID to look up.
+ * @return 0-based pairing index (0 for first phone, 1 for second phone), or -1 if not found.
+ */
+int bt_persistent_storage_get_ble_pairing_index_by_id(pbl_bt_bonding_id_t bonding_id);
+
+/**
+ * @brief Get the indicator prefix string for a connection ("(1) ", "(2) ", or "").
+ *
+ * @param bonding_id Bonding ID.
+ * @return String prefix for device identification.
+ */
+const char *bt_persistent_storage_get_connection_marker_prefix(pbl_bt_bonding_id_t bonding_id);
+
 /** @} */

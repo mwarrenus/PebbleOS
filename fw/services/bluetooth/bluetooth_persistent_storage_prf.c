@@ -202,6 +202,22 @@ void bt_persistent_storage_for_each_ble_pairing(BtPersistBondingDBEachBLE cb, vo
   return;
 }
 
+int bt_persistent_storage_get_ble_pairing_index_by_id(pbl_bt_bonding_id_t bonding_id) {
+  return (bonding_id == BLE_BONDING_ID) ? 0 : -1;
+}
+
+const char *bt_persistent_storage_get_connection_marker_prefix(pbl_bt_bonding_id_t bonding_id) {
+  return "";
+}
+
+uint8_t bt_persistent_storage_get_max_phones(void) {
+  return 1;
+}
+
+void bt_persistent_storage_set_max_phones(uint8_t max_phones) {
+}
+
+
 void bt_persistent_storage_register_existing_ble_bondings(void) {
   struct pbl_bt_bonding bonding = {};
   uint8_t flags;
