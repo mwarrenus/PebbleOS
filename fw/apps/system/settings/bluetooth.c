@@ -29,12 +29,17 @@
 #include <applib/graphics/graphics.h>
 #include <applib/graphics/gtypes.h>
 #include <applib/ui/ui.h>
+#include <comm/ble/gap_le_connect.h>
 #include <comm/ble/gap_le_connection.h>
 #include <comm/ble/gap_le_device_name.h>
+#include <comm/ble/gap_le_slave_reconnect.h>
 #include <comm/bt_lock.h>
 #include <kernel/pbl_malloc.h>
 #include <kernel/ui/kernel_ui.h>
 #include <kernel/ui/system_icons.h>
+#include <pbl/drivers/rtc.h>
+#include <pbl/services/notifications/notifications.h>
+#include <pbl/services/timeline/item.h>
 #include <resource/resource_ids.auto.h>
 #include <shell/normal/app_idle_timeout.h>
 #include <shell/system_theme.h>
@@ -106,9 +111,15 @@ bool is_remote_connected(StoredRemote *remote) {
 static int remote_comparator(StoredRemote *remote, StoredRemote *other) {
   if (is_remote_connected(remote) != is_remote_connected(other)) {
     return is_remote_connected(remote) ? -1 : 1;
-  } else {
-    return strncmp(remote->name, other->name, sizeof(remote->name));
   }
+  if (bt_persistent_storage_get_max_phones() > 1) {
+    int idx_remote = bt_persistent_storage_get_ble_pairing_index_by_id(remote->ble.bonding);
+    int idx_other = bt_persistent_storage_get_ble_pairing_index_by_id(other->ble.bonding);
+    if (idx_remote >= 0 && idx_other >= 0 && idx_remote != idx_other) {
+      return (idx_remote < idx_other) ? -1 : 1;
+    }
+  }
+  return strncmp(remote->name, other->name, sizeof(remote->name));
 }
 
 static void add_remote(SettingsBluetoothData *data, StoredRemote *remote) {
@@ -202,6 +213,29 @@ void settings_bluetooth_update_remotes(SettingsBluetoothData *data) {
 
 //////////
 
+static SettingsBluetoothData *s_bluetooth_data = nullptr;
+
+static void prv_update_pairability(SettingsBluetoothData *data) {
+  if (!data) {
+    return;
+  }
+  const unsigned int num_remotes = data->remote_list_head ? list_count(data->remote_list_head) : 0;
+  const uint8_t max_phones = bt_persistent_storage_get_max_phones();
+  if (num_remotes < max_phones) {
+    if (!data->did_enable_pairability) {
+      bt_pairability_use();
+      data->did_enable_pairability = true;
+      PBL_LOG_INFO("Enabled advertising - fewer than max_phones paired");
+    }
+  } else {
+    if (data->did_enable_pairability) {
+      bt_pairability_release();
+      data->did_enable_pairability = false;
+      PBL_LOG_INFO("Disabled advertising - max_phones paired");
+    }
+  }
+}
+
 static void prv_settings_bluetooth_event_handler(PebbleEvent *event, void *context) {
   SettingsBluetoothData *settings_data = (SettingsBluetoothData *)context;
   PBL_LOG_DBG("BT EVENT");
@@ -221,28 +255,8 @@ static void prv_settings_bluetooth_event_handler(PebbleEvent *event, void *conte
     case PEBBLE_BLE_HRM_SHARING_STATE_UPDATED_EVENT:
 #endif
     case PEBBLE_BLE_DEVICE_NAME_UPDATED_EVENT: {
-      bool had_remotes = (settings_data->remote_list_head != nullptr);
-      settings_bluetooth_update_remotes_private(settings_data);
-      bool has_remotes = (settings_data->remote_list_head != nullptr);
-
-      // Handle single phone pairing policy: enable/disable advertising based on pairing state
-      if (had_remotes && !has_remotes) {
-        // Device was removed, enable advertising
-        if (!settings_data->did_enable_pairability) {
-          bt_pairability_use();
-          settings_data->did_enable_pairability = true;
-          PBL_LOG_INFO("Enabled advertising - no paired devices");
-        }
-      } else if (!had_remotes && has_remotes) {
-        // Device was added, disable advertising
-        if (settings_data->did_enable_pairability) {
-          bt_pairability_release();
-          settings_data->did_enable_pairability = false;
-          PBL_LOG_INFO("Disabled advertising - device paired");
-        }
-      }
-
-      settings_menu_reload_data(SettingsMenuItemBluetooth);
+      settings_bluetooth_update_remotes(settings_data);
+      prv_update_pairability(settings_data);
       break;
     }
 
@@ -274,7 +288,8 @@ static void prv_settings_bluetooth_event_handler(PebbleEvent *event, void *conte
 static void prv_draw_stored_remote_item_rect(GContext *ctx, const Layer *cell_layer,
                                              const char *remote_name, const char *connected_string,
                                              const char *le_string,
-                                             const char *is_sharing_heart_rate_string) {
+                                             const char *is_sharing_heart_rate_string,
+                                             int phone_idx) {
   const GFont font =
       ((le_string || is_sharing_heart_rate_string) ? fonts_get_system_font(FONT_KEY_GOTHIC_18)
                                                    : nullptr);
@@ -302,7 +317,58 @@ static void prv_draw_stored_remote_item_rect(GContext *ctx, const Layer *cell_la
     ((Layer *)cell_layer)->bounds.size.h -= SHARING_HEART_RATE_EXTRA_HEIGHT_PX;
   }
 
-  menu_cell_basic_draw(ctx, cell_layer, remote_name, connected_string, nullptr);
+  const bool has_indicator = (phone_idx >= 0 && connected_string && connected_string[0] != '\0');
+  menu_cell_basic_draw(ctx, cell_layer, remote_name, has_indicator ? "" : connected_string, nullptr);
+
+  if (has_indicator) {
+    const GFont title_font = system_theme_get_font(TextStyleFont_MenuCellTitle);
+    const int16_t title_height = fonts_get_font_height(title_font);
+    const GFont subtitle_font = system_theme_get_font(TextStyleFont_MenuCellSubtitle);
+    const int16_t subtitle_height = fonts_get_font_height(subtitle_font);
+    const int16_t full_height = title_height + subtitle_height + 10;
+    const int horizontal_margin = menu_cell_basic_horizontal_inset();
+    const int vertical_margin = (cell_layer->bounds.size.h - full_height) / 2;
+
+    GRect sub_box = cell_layer->bounds;
+    sub_box.origin.x += horizontal_margin;
+    sub_box.origin.y += vertical_margin + title_height;
+    sub_box.size.w -= horizontal_margin;
+    sub_box.size.h = subtitle_height + 4;
+
+    const bool is_highlighted = menu_cell_layer_is_highlighted(cell_layer);
+    const GColor text_color = is_highlighted ? GColorWhite : GColorBlack;
+    GColor indicator_color = is_highlighted ? GColorWhite : GColorBlack;
+#if PBL_COLOR
+    if (!is_highlighted) {
+      indicator_color = GColorDarkGray;
+    }
+#endif
+    graphics_context_set_text_color(ctx, text_color);
+    graphics_context_set_fill_color(ctx, indicator_color);
+
+    const int16_t pip_x = sub_box.origin.x;
+    // Vertically center with the text on the "Connected" line. Because font glyphs sit
+    // on the baseline near the bottom of the line box with internal ascent padding above,
+    // the visual center of the text is aligned below subtitle_height / 2.
+    const int16_t pip_cy = sub_box.origin.y + subtitle_height - (subtitle_height * 7 / 24);
+
+    if (phone_idx == 0) {
+      // Phone 1: single vertical pip / dot
+      const GRect pip = GRect(pip_x, pip_cy - 1, 2, 3);
+      graphics_fill_rect(ctx, &pip);
+    } else if (phone_idx == 1) {
+      // Phone 2: two vertical pips / dots
+      const GRect pip1 = GRect(pip_x, pip_cy - 4, 2, 3);
+      const GRect pip2 = GRect(pip_x, pip_cy + 1, 2, 3);
+      graphics_fill_rect(ctx, &pip1);
+      graphics_fill_rect(ctx, &pip2);
+    }
+
+    sub_box.origin.x += 7;
+    sub_box.size.w -= 7;
+    graphics_draw_text(ctx, connected_string, subtitle_font, sub_box,
+                       GTextOverflowModeFill, GTextAlignmentLeft, nullptr);
+  }
 
   if (is_sharing_heart_rate_string) {
     // Restore original height:
@@ -323,7 +389,8 @@ bool settings_bluetooth_is_sharing_heart_rate_for_stored_remote(StoredRemote *re
 static void prv_draw_stored_remote_item_round(GContext *ctx, const Layer *cell_layer,
                                               const char *remote_name, const char *connected_string,
                                               const char *le_string,
-                                              const char *is_sharing_heart_rate_string) {
+                                              const char *is_sharing_heart_rate_string,
+                                              int phone_idx) {
 #ifdef CONFIG_SERVICE_BLE_HRM
   static_assert(false, "FIXME: Implement round drawing code to show heart rate sharing status!");
 #endif // CONFIG_SERVICE_BLE_HRM
@@ -360,11 +427,20 @@ static void draw_stored_remote_item(GContext *ctx, const Layer *cell_layer, uint
            ? i18n_get("Sharing Heart Rate ❤", data)
            : nullptr);
 
+  int phone_idx = -1;
+  if (connected && (bt_persistent_storage_get_max_phones() > 1)) {
+    phone_idx = bt_persistent_storage_get_ble_pairing_index_by_id(remote->ble.bonding);
+    if (phone_idx < 0) {
+      phone_idx = (int)device_index;
+    }
+  }
+
   PBL_IF_RECT_ELSE(prv_draw_stored_remote_item_rect, prv_draw_stored_remote_item_round)(
-      ctx, cell_layer, remote_name, connected_string, le_string, is_sharing_heart_rate);
+      ctx, cell_layer, remote_name, connected_string, le_string, is_sharing_heart_rate, phone_idx);
 
   task_free(remote_name);
 }
+
 
 #if PBL_RECT
 static int16_t prv_get_row_base_height(SettingsBluetoothData *data, uint16_t row) {
