@@ -27,32 +27,37 @@ PebbleOS is an ultra-low-power, event-driven embedded operating system designed 
 
 ```text
 PebbleOS/
-├── apps/                 # External userland app templates and system apps
 ├── boards/               # Hardware board configurations and manifests (obelix, asterix, qemu_*)
 ├── cmake/                # CMake modules, toolchain scripts, and generators
 ├── docs/                 # Sphinx / ReadTheDocs documentation
+├── drivers/              # Hardware driver implementations (display, flash, buttons, power, vibe)
+├── dts/                  # Devicetree sources and bindings
 ├── include/pbl/          # Public subsystem & service interface headers
 │   ├── drivers/          # Hardware driver interfaces (battery, accel, hrm, flash, etc.)
 │   ├── logging/          # Log macros and dehashing interfaces
 │   └── services/         # OS services (bluetooth, notifications, timeline, blob_db, etc.)
+├── kernel/               # Core kernel (arch, heap, MPU, message queues, reboot)
+├── lib/                  # Shared libraries
+├── pebble/               # Core firmware source tree (the watch application)
+│   ├── applib/           # Userland app framework, graphics, and UI layers
+│   ├── apps/             # Built-in system applications (Settings, Notifications, Music, Workout)
+│   ├── comm/             # Phone communication, BLE GAP/GATT, and protocol endpoints
+│   ├── kernel/           # FreeRTOS tasks, event loop, memory allocators, core dumps
+│   ├── popups/           # System modal overlays (notification pop-up window, alerts)
+│   ├── process_management/ # App loader, install manager, process lifecycles
+│   ├── services/         # System background services (blob_db, notifications, timeline)
+│   ├── shell/            # System shell, watchface switcher, system theme
+│   ├── syscall/          # MPU privilege escalation and kernel syscall boundary
+│   └── system/           # Boot, reboot, firmware storage
 ├── resources/            # Firmware resources (system fonts, icons, bitmaps, audio, i18n catalogs)
+├── samples/              # External userland app templates (e.g. hello_world)
 ├── sdk/                  # Pebble SDK headers and export machinery
 ├── soc/                  # Vendor HAL & SoC support code (STM32, Nordic, etc.)
-├── src/
-│   ├── bluetooth-fw/     # BLE controller/HCI drivers & NimBLE adaptation
-│   └── fw/               # Core Firmware Source Tree
-│       ├── applib/       # Userland app framework, graphics, and UI layers
-│       ├── apps/         # Built-in system applications (Settings, Notifications, Music, Workout)
-│       ├── comm/         # Phone communication, BLE GAP/GATT, and protocol endpoints
-│       ├── drivers/      # Low-level hardware drivers (display, flash, buttons, power, vibe)
-│       ├── kernel/       # FreeRTOS tasks, event loop, memory allocators, core dumps
-│       ├── popups/       # System modal overlays (notification pop-up window, alerts)
-│       ├── process_management/ # App loader, install manager, process lifecycles
-│       ├── services/     # System background services (blob_db, notifications, timeline, pfs)
-│       ├── shell/        # System shell, watchface switcher, system theme
-│       └── syscall/      # MPU privilege escalation and kernel syscall boundary
-├── subsys/               # Shared OS subsystems (logging, etc.)
-├── tests/                # Unit test suite (330+ tests, stubs, and fakes)
+├── subsys/               # Shared OS subsystems (logging, console, fs, pp, bluetooth, settings)
+│   ├── bluetooth/        # BLE controller/HCI drivers & NimBLE adaptation
+│   ├── fs/               # Filesystems (PFS wear-leveling NOR flash filesystem)
+│   └── pp/               # Pebble Protocol transport (PPoGATT, sessions, endpoints)
+├── tests/                # Unit test suite (419 tests, stubs, and fakes)
 ├── third_party/          # Submodules (FreeRTOS, NimBLE, Moddable, picolibc)
 └── tools/                # Build system helpers, resource compilers, and pbl CLI
     └── libs/pbl-cli/     # 'pbl' command-line interface implementation
@@ -103,7 +108,7 @@ Pebble smartwatches employ an A/B dual-slot firmware scheme (`Slot 0` and `Slot 
 
 ## 4. Kernel, Tasks & Asynchronous Event Model
 
-PebbleOS runs atop **FreeRTOS** with a fixed set of preemptive tasks defined in [`src/fw/kernel/pebble_tasks.h`](file:///Users/mwarren/projects/PebbleOS/src/fw/kernel/pebble_tasks.h):
+PebbleOS runs atop **FreeRTOS** with a fixed set of preemptive tasks defined in [`pebble/kernel/pebble_tasks.h`](pebble/kernel/pebble_tasks.h):
 
 ```c
 typedef enum PebbleTask {
@@ -135,14 +140,14 @@ Tasks consume events in their main loop via `event_service` and route them to in
 
 ### Privilege Boundary & Syscalls
 - **Hardware Protection**: Cortex-M MPU isolates the kernel from userland apps and workers.
-- **Syscall Raising**: Any applib call that mutates OS state crosses through `DEFINE_SYSCALL` in [`src/fw/syscall/syscall_internal.h`](file:///Users/mwarren/projects/PebbleOS/src/fw/syscall/syscall_internal.h).
+- **Syscall Raising**: Any applib call that mutates OS state crosses through `DEFINE_SYSCALL` in [`pebble/syscall/syscall_internal.h`](pebble/syscall/syscall_internal.h).
 - Calling a `sys_*` function executes an `svc 2` exception, which elevates MCU execution to privileged mode, executes `__funcName`, validates userspace pointer buffers using `syscall_assert_userspace_buffer()`, and drops privilege on exit.
 
 ---
 
 ## 5. Bluetooth Architecture & Multi-Phone Routing
 
-The communication subsystem ([`src/fw/comm/ble/`](file:///Users/mwarren/projects/PebbleOS/src/fw/comm/ble/)) is one of the most sophisticated areas of PebbleOS.
+The communication subsystem ([`pebble/comm/ble/`](pebble/comm/ble/)) is one of the most sophisticated areas of PebbleOS.
 
 ```mermaid
 graph TD
@@ -173,7 +178,7 @@ Recent firmware supports multi-phone connectivity:
 - **Pairing Indices vs. Connections**:
   - `idx = 0`: Phone 1 (primary).
   - `idx = 1`: Phone 2 (secondary).
-  - Remotes in `Settings -> Bluetooth` are ordered strictly by BLE pairing index via `remote_comparator` in [`bluetooth.c`](file:///Users/mwarren/projects/PebbleOS/src/fw/apps/system/settings/bluetooth.c).
+  - Remotes in `Settings -> Bluetooth` are ordered strictly by BLE pairing index via `remote_comparator` in [`bluetooth.c`](pebble/apps/system/settings/bluetooth.c).
 - **Timeline Flag Attribution**:
   - `CommonTimelineItemHeader.flags` dedicates a 1-bit field:
     ```c
@@ -187,7 +192,7 @@ Recent firmware supports multi-phone connectivity:
 ## 6. Notification & Timeline Subsystem
 
 Notifications enter PebbleOS through two pipelines:
-1. **iOS**: Apple Notification Center Service (ANCS) client ([`src/fw/comm/ble/kernel_le_client/ancs/`](file:///Users/mwarren/projects/PebbleOS/src/fw/comm/ble/kernel_le_client/ancs/)).
+1. **iOS**: Apple Notification Center Service (ANCS) client ([`pebble/comm/ble/kernel_le_client/ancs/`](pebble/comm/ble/kernel_le_client/ancs/)).
 2. **Android**: Pebble Protocol notification endpoint over PPoGATT.
 
 Both pipelines deserialize the notification into a canonical `TimelineItem` and write it to BlobDB (`notif_db.c`).
@@ -202,7 +207,7 @@ Incoming Notification
        ┌────────────────────────────┴───────────────────────────┐
        ▼                                                        ▼
 [Modal Pop-up Window]                                  [Notifications App]
-(popups/notifications/notification_window.c)           (apps/system/notifications.c)
+(pebble/popups/notifications/notification_window.c)    (pebble/apps/system/notifications.c)
  - Banner slide-in animation                            - Historical notification list
  - Settled card view                                    - App icon + unread status
  - "M/N" pagination for message bursts                  - Actionable dialogs (Dismiss,
@@ -254,10 +259,10 @@ Pebble's Gothic fonts sit on a baseline near the bottom of their bounding box, w
 ## 8. Storage, BlobDB & File System (PFS)
 
 PebbleOS avoids raw, unmanaged flash writes. It uses two storage layers:
-1. **PFS (Pebble File System)** ([`src/fw/services/filesystem/pfs.c`](file:///Users/mwarren/projects/PebbleOS/src/fw/services/filesystem/pfs.c)):
+1. **PFS (Pebble File System)** ([`subsys/fs/pfs/pfs.c`](subsys/fs/pfs/pfs.c)):
    - A wear-leveling log-structured filesystem designed for NOR flash.
    - Allocates pages round-robin, tracking the last written page index to distribute write cycles evenly across physical flash blocks.
-2. **BlobDB** ([`src/fw/services/blob_db/`](file:///Users/mwarren/projects/PebbleOS/src/fw/services/blob_db/)):
+2. **BlobDB** ([`pebble/services/blob_db/`](pebble/services/blob_db/)):
    - Key-value databases backed by PFS files.
    - Synchronized bidirectionally with the phone companion over endpoint `0x0030`:
      - `pin_db`: Timeline pins and reminders.
@@ -270,7 +275,7 @@ PebbleOS avoids raw, unmanaged flash writes. It uses two storage layers:
 ## 9. Logging & Log Dehashing Subsystem
 
 To minimize flash usage and serial bandwidth, format strings are **not** stored as raw ASCII strings inside the firmware ELF.
-- **Compile-time Hashing**: The resource compiler hashes all format strings in `PBL_LOG_*` into 32-bit integer hashes, producing `build/src/fw/loghash_dict.json`.
+- **Compile-time Hashing**: The resource compiler hashes all format strings in `PBL_LOG_*` into 32-bit integer hashes at build time.
 - **Target Emission**: The watch firmware outputs only the 32-bit hash and binary arguments over UART.
 - **Host Dehashing**: The `pbl console` and QEMU drivers look up the hash in `loghash_dict.json` and reconstruct the human-readable message on your terminal in real time.
 
@@ -288,10 +293,7 @@ All commits in this repository must satisfy strict project standards enforced by
 ### 1. Git Commit Message Conventions
 - **Header Format**: `area: short imperative description` (e.g., `ui/settings: center indicator dots with connected text`).
 - **Sign-off**: Always commit with `git commit -s` to include `Signed-off-by: Your Name <email>`.
-- **AI Co-Authorship**: Every commit created with or assisted by an AI model must include:
-  ```text
-  Co-Authored-By: <Model Name> <noreply@google.com>
-  ```
+- **AI Assistance**: Every commit created with or assisted by an AI model must include an `Assisted-by: LLM` trailer. Never name the model, tool, or vendor (no `Co-Authored-By` lines).
 - **Bisectability**: Commit in logical, self-contained chunks that compile and pass tests independently.
 - **Issue References**: Reference GitHub or Linear issues in the commit body (`Fixes #123`), **never** in source code comments.
 
@@ -308,10 +310,10 @@ All commits in this repository must satisfy strict project standards enforced by
 | :--- | :--- |
 | **Configure for hardware** | `.venv/bin/pbl configure --board=obelix@pvt -DCONFIG_FIRMWARE_SLOT=0` |
 | **Build & Bundle** | `.venv/bin/pbl build && .venv/bin/pbl bundle` |
-| **Run Unit Tests** | `.venv/bin/pbl test` (332 tests under ctest) |
+| **Run Unit Tests** | `.venv/bin/pbl test` (419 tests under ctest) |
 | **Emulator & Screen** | `.venv/bin/pbl qemu`, `.venv/bin/pbl screenshot <file.png>` |
-| **FreeRTOS Tasks** | [`src/fw/kernel/pebble_tasks.h`](file:///Users/mwarren/projects/PebbleOS/src/fw/kernel/pebble_tasks.h) |
-| **BLE Stack** | [`src/fw/comm/ble/`](file:///Users/mwarren/projects/PebbleOS/src/fw/comm/ble/) |
-| **Notifications** | [`src/fw/popups/notifications/`](file:///Users/mwarren/projects/PebbleOS/src/fw/popups/notifications/), [`src/fw/apps/system/notifications.c`](file:///Users/mwarren/projects/PebbleOS/src/fw/apps/system/notifications.c) |
-| **Settings Menus** | [`src/fw/apps/system/settings/`](file:///Users/mwarren/projects/PebbleOS/src/fw/apps/system/settings/) |
-| **Storage / BlobDB** | [`src/fw/services/blob_db/`](file:///Users/mwarren/projects/PebbleOS/src/fw/services/blob_db/), [`src/fw/services/filesystem/pfs.c`](file:///Users/mwarren/projects/PebbleOS/src/fw/services/filesystem/pfs.c) |
+| **FreeRTOS Tasks** | [`pebble/kernel/pebble_tasks.h`](pebble/kernel/pebble_tasks.h) |
+| **BLE Stack** | [`pebble/comm/ble/`](pebble/comm/ble/) |
+| **Notifications** | [`pebble/popups/notifications/`](pebble/popups/notifications/), [`pebble/apps/system/notifications.c`](pebble/apps/system/notifications.c) |
+| **Settings Menus** | [`pebble/apps/system/settings/`](pebble/apps/system/settings/) |
+| **Storage / BlobDB** | [`pebble/services/blob_db/`](pebble/services/blob_db/), [`subsys/fs/pfs/pfs.c`](subsys/fs/pfs/pfs.c) |
