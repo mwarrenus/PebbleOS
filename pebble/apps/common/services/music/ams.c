@@ -17,7 +17,9 @@
 #include <pbl/util/size.h>
 #include <pbl/util/units.h>
 
+#if __has_include(<host/ble_gap.h>)
 #include <host/ble_gap.h>
+#endif
 #include <pebble/core/event_loop.h>
 #include <pebble/core/pebble_tasks.h>
 #include <pebble/services/music_ams.h>
@@ -727,6 +729,7 @@ bool ams_is_registered_for_all_entity_updates(void) {
 
 
 bool ams_get_peer_addr(ble_addr_t *addr_out) {
+#if __has_include(<host/ble_gap.h>)
   struct ble_gap_conn_desc desc;
 
   if (!s_ams_client || !addr_out ||
@@ -735,10 +738,14 @@ bool ams_get_peer_addr(ble_addr_t *addr_out) {
   }
   *addr_out = desc.peer_id_addr;
   return true;
+#else
+  (void)addr_out;
+  return false;
+#endif
 }
 
 bool ams_is_connected_to_peer(const ble_addr_t *addr) {
   ble_addr_t peer_addr;
 
-  return addr && ams_get_peer_addr(&peer_addr) && ble_addr_cmp(&peer_addr, addr) == 0;
+  return addr && ams_get_peer_addr(&peer_addr) && memcmp(&peer_addr, addr, sizeof(peer_addr)) == 0;
 }

@@ -20,7 +20,9 @@
 #include <pbl/util/testing.h>
 #include <pbl/util/units.h>
 
+#if __has_include(<host/ble_gap.h>)
 #include <host/ble_gap.h>
+#endif
 #include <pebble/core/event_loop.h>
 #include <pebble/services/evented_timer.h>
 #include <pebble/services/notifications/ancs/ancs.h>
@@ -1141,6 +1143,7 @@ void ancs_destroy(void) {
 }
 
 bool ancs_get_peer_addr(ble_addr_t *addr_out) {
+#if __has_include(<host/ble_gap.h>)
   struct ble_gap_conn_desc desc;
 
   if (!s_ancs_client || !addr_out ||
@@ -1149,10 +1152,14 @@ bool ancs_get_peer_addr(ble_addr_t *addr_out) {
   }
   *addr_out = desc.peer_id_addr;
   return true;
+#else
+  (void)addr_out;
+  return false;
+#endif
 }
 
 bool ancs_is_connected_to_peer(const ble_addr_t *addr) {
   ble_addr_t peer_addr;
 
-  return addr && ancs_get_peer_addr(&peer_addr) && ble_addr_cmp(&peer_addr, addr) == 0;
+  return addr && ancs_get_peer_addr(&peer_addr) && memcmp(&peer_addr, addr, sizeof(peer_addr)) == 0;
 }
