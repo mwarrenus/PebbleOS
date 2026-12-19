@@ -17,7 +17,7 @@
 #include <pbl/util/size.h>
 #include <pbl/util/units.h>
 
-#if __has_include(<host/ble_gap.h>)
+#if __has_include(<nimble/ble.h>)
 #include <host/ble_gap.h>
 #endif
 #include <pebble/core/event_loop.h>
@@ -729,7 +729,7 @@ bool ams_is_registered_for_all_entity_updates(void) {
 
 
 bool ams_get_peer_addr(ble_addr_t *addr_out) {
-#if __has_include(<host/ble_gap.h>)
+#if __has_include(<nimble/ble.h>)
   struct ble_gap_conn_desc desc;
 
   if (!s_ams_client || !addr_out ||
