@@ -1,7 +1,17 @@
-#include <nimble/ble.h>
-
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
+
+#include <stdint.h>
+
+#if __has_include(<nimble/ble.h>)
+#include <nimble/ble.h>
+#else
+// Host unit tests build without NimBLE; layout matches ble_addr_t.
+typedef struct {
+  uint8_t type;
+  uint8_t val[6];
+} ble_addr_t;
+#endif
 
 #include <stdbool.h>
 

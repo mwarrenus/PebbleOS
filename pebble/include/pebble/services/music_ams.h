@@ -3,10 +3,19 @@
 
 #pragma once
 
+#include <stdint.h>
+
+#if __has_include(<nimble/ble.h>)
 #include <nimble/ble.h>
+#else
+// Host unit tests build without NimBLE; layout matches ble_addr_t.
+typedef struct {
+  uint8_t type;
+  uint8_t val[6];
+} ble_addr_t;
+#endif
 
 #include <stdbool.h>
-#include <stdint.h>
 
 //! @file
 //! The session with the Apple Media Service of the phone: it registers for the
