@@ -13,10 +13,13 @@
 #include <nimble/ble.h>
 #else
 // Host unit tests build without NimBLE; layout matches ble_addr_t.
+#ifndef PBL_BLE_ADDR_T_DEFINED
+#define PBL_BLE_ADDR_T_DEFINED
 typedef struct {
   uint8_t type;
   uint8_t val[6];
 } ble_addr_t;
+#endif
 #endif
 #include <pebble/core/pebble_tasks.h>
 
