@@ -421,9 +421,13 @@ PBL_TEST(bt_link, peer_name) {
   pbl_test_assert_str_eq(s_saved_name, "Phone");
   pbl_test_assert_eq(s_name_events, 1);
 
-  // The same name again changes nothing.
+  // The same name again is saved again: the name in RAM may not be the
+  // one in flash (e.g. after a reboot), so storage is always scheduled.
   s_name_cb(HANDLE, "Phone");
-  pbl_test_assert_eq(fake_sys_work_count_callbacks(), 0);
+  pbl_test_assert_eq(fake_sys_work_count_callbacks(), 1);
+  fake_sys_work_callbacks_invoke_pending();
+  pbl_test_assert_eq(s_saved_name_count, 2);
+  pbl_test_assert_eq(s_name_events, 2);
 
   // Forgotten on disconnecting.
   prv_disconnect(HANDLE, BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM));
