@@ -5,7 +5,7 @@
 
 #include <pbl/kernel/malloc.h>
 #include <pbl/bluetooth/max_phones.h>
-#include <pbl/services/blob_db/api.h>
+#include <pebble/services/blob_db/api.h>
 #include <pp/transports/gatt/ppogatt_internal.h>
 #include <pbl/logging/logging.h>
 

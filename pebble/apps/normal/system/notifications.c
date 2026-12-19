@@ -535,7 +535,7 @@ static void prv_draw_notification_cell_rect(GContext *ctx, const Layer *cell_lay
 #endif
 
       graphics_context_set_fill_color(ctx, indicator_color);
-      const int16_t pip_x = MAX(1, icon_rect.origin.x - 3);
+      const int16_t pip_x = PBL_MAX(1, icon_rect.origin.x - 3);
       const int16_t pip_cy = icon_rect.origin.y + (icon_rect.size.h / 2);
 
       if (phone_idx == 0) {

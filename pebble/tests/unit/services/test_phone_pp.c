@@ -1,3 +1,5 @@
+#include <nimble/ble.h>
+
 #include <stdbool.h>
 
 /* SPDX-FileCopyrightText: 2024 Google LLC */
@@ -12,7 +14,6 @@
 #include <pebble/services/phone_call_util.h>
 #include <pebble/services/phone_pp.h>
 
-typedef struct ble_addr ble_addr_t;
 
 bool ppogatt_get_peer_addr_for_session(const struct pbl_pp_session *session, ble_addr_t *addr_out) {
   (void)session;

@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <nimble/ble.h>
+
 #include <stdint.h>
 
 #include <pbl/kernel/compiler.h>
@@ -141,7 +143,6 @@ void ppogatt_reversed_service_unsubscribed(uint16_t conn_handle);
 void ppogatt_reversed_service_data_written(uint16_t conn_handle, uint8_t *buf, uint16_t len);
 
 struct pbl_pp_session;
-typedef struct ble_addr ble_addr_t;
 
 //! Get the identity address of the peer of the given session.
 //! @return True if the session was found and its peer address copied to @p addr_out.

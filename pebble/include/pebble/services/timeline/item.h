@@ -576,4 +576,3 @@ static inline uint8_t timeline_item_get_phone_idx(const TimelineItem *item) {
   }
   return item->header.phone_idx;
 }
-

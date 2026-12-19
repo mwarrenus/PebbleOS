@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <nimble/ble.h>
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -35,7 +37,6 @@ const char *ams_music_server_debug_name(void);
 //! @return Whether AMS has registered itself for updates of all entities (Player, Queue and Track).
 bool ams_is_registered_for_all_entity_updates(void);
 
-typedef struct ble_addr ble_addr_t;
 
 //! Get the identity address of the phone of the session.
 //! @return True if there is a session and its peer address was copied to @p addr_out.

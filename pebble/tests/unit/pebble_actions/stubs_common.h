@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <nimble/ble.h>
+
 #include <stdbool.h>
 
 // These are the stubs that are common between the ancs_pebble_action and timeline_action tests
@@ -28,7 +30,6 @@ PebblePhoneCaller *phone_call_util_create_caller(const char *number, const char 
 void ancs_perform_action(uint32_t notification_uid, uint8_t action_id) {
 }
 
-typedef struct ble_addr ble_addr_t;
 
 bool ancs_get_peer_addr(ble_addr_t *addr_out) {
   (void)addr_out;

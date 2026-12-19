@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <nimble/ble.h>
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -37,7 +39,6 @@ void ancs_destroy(void);
 //! The services of the phone changed: looks for the service again.
 void ancs_handle_services_changed(void);
 
-typedef struct ble_addr ble_addr_t;
 
 //! Get the identity address of the phone of the session.
 //! @return True if there is a session and its peer address was copied to @p addr_out.

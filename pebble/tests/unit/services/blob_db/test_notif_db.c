@@ -1,3 +1,5 @@
+#include <nimble/ble.h>
+
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
@@ -5,7 +7,6 @@
 
 #include <pbl/fs/fs.h>
 
-typedef struct ble_addr ble_addr_t;
 #include <pbl/util/uuid.h>
 
 #include <pbl_test.h>
