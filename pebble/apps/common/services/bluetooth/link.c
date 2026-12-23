@@ -29,7 +29,47 @@ static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_conn_handles[MYNEWT_VAL(BLE_MAX_CONNECTIONS)];
 static uint8_t s_num_connections;
 static bool s_is_gateway;
-static char s_peer_name[PBL_BT_DEVICE_NAME_BUFFER_SIZE];
+
+// The live device name of each connection, by handle. A handle of
+// BLE_HS_CONN_HANDLE_NONE marks a free entry.
+struct peer_name {
+  uint16_t conn_handle;
+  ble_addr_t identity;
+  char name[PBL_BT_DEVICE_NAME_BUFFER_SIZE];
+};
+
+static struct peer_name s_peer_names[MYNEWT_VAL(BLE_MAX_CONNECTIONS)];
+
+// s_lock must be held.
+static struct peer_name *prv_peer_name_entry(uint16_t conn_handle) {
+  if (conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+    return nullptr;
+  }
+
+  for (size_t i = 0U; i < PBL_ARRAY_SIZE(s_peer_names); i++) {
+    if (s_peer_names[i].conn_handle == conn_handle) {
+      return &s_peer_names[i];
+    }
+  }
+
+  return nullptr;
+}
+
+// s_lock must be held.
+static void prv_clear_peer_name(uint16_t conn_handle) {
+  struct peer_name *entry = prv_peer_name_entry(conn_handle);
+
+  if (entry != nullptr) {
+    *entry = (struct peer_name){.conn_handle = BLE_HS_CONN_HANDLE_NONE};
+  }
+}
+
+// s_lock must be held.
+static void prv_clear_peer_names(void) {
+  for (size_t i = 0U; i < PBL_ARRAY_SIZE(s_peer_names); i++) {
+    s_peer_names[i] = (struct peer_name){.conn_handle = BLE_HS_CONN_HANDLE_NONE};
+  }
+}
 
 PBL_WIRE_CHANNEL_DEFINE(bt_connection_chan);
 PBL_WIRE_CHANNEL_DEFINE(bt_peer_name_chan);
@@ -118,10 +158,11 @@ static void prv_handle_connect(const struct ble_gap_event *event) {
   if (s_num_connections < PBL_ARRAY_SIZE(s_conn_handles)) {
     s_conn_handles[s_num_connections++] = desc.conn_handle;
   }
+  // The handle may have been used by an earlier connection.
+  prv_clear_peer_name(desc.conn_handle);
   if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
     s_conn_handle = desc.conn_handle;
     s_is_gateway = false;
-    s_peer_name[0] = '\0';
   }
   pbl_mutex_unlock(&s_lock);
 
@@ -148,11 +189,17 @@ static void prv_handle_disconnect(const struct ble_gap_event *event) {
     return;
   }
   was_gateway = s_is_gateway && event->disconnect.conn.conn_handle == s_conn_handle;
+  prv_clear_peer_name(event->disconnect.conn.conn_handle);
+  if (was_gateway) {
+    /* Queue the teardown before promoting another phone: both gateway
+     * callbacks run in main-queue order, so a disconnect queued after
+     * the promotion would tear down the new gateway. */
+    bt_gateway_disconnected();
+  }
   if (event->disconnect.conn.conn_handle == s_conn_handle) {
     // Promote another connected phone, if any, to primary.
     s_conn_handle = (s_num_connections > 0U) ? s_conn_handles[0] : BLE_HS_CONN_HANDLE_NONE;
     s_is_gateway = false;
-    s_peer_name[0] = '\0';
     if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
       prv_update_gateway();
     }
@@ -165,9 +212,6 @@ static void prv_handle_disconnect(const struct ble_gap_event *event) {
   prv_stop_interval_timers();
   prv_count_disconnect(reason);
   prv_notify_connection(bt_link_is_connected());
-  if (was_gateway) {
-    bt_gateway_disconnected();
-  }
 }
 
 static void prv_handle_enc_change(const struct ble_gap_event *event) {
@@ -228,7 +272,7 @@ void bt_link_init(void) {
   s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
   s_num_connections = 0;
   s_is_gateway = false;
-  s_peer_name[0] = '\0';
+  prv_clear_peer_names();
   pbl_mutex_unlock(&s_lock);
 
   /* Listeners outlive the stack: a second registration is refused. */
@@ -249,6 +293,7 @@ void bt_link_deinit(void) {
   s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
   was_gateway = s_is_gateway;
   s_is_gateway = false;
+  prv_clear_peer_names();
   pbl_mutex_unlock(&s_lock);
 
   /* The disconnection may not be reported once the stack stops. */
@@ -334,24 +379,49 @@ bool bt_link_is_connected_to(const ble_addr_t *identity) {
 }
 
 static void prv_peer_name_changed_cb(void *data) {
-  char name[PBL_BT_DEVICE_NAME_BUFFER_SIZE];
-  struct ble_gap_conn_desc desc;
-  if (ble_gap_conn_find(bt_link_get_conn_handle(), &desc) != 0 || !prv_is_bonded(&desc)) {
+  const uint16_t conn_handle = (uint16_t)(uintptr_t)data;
+  struct peer_name entry;
+
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const struct peer_name *found = prv_peer_name_entry(conn_handle);
+  if (found == nullptr) {
+    pbl_mutex_unlock(&s_lock);
+    return;
+  }
+  entry = *found;
+  pbl_mutex_unlock(&s_lock);
+
+  if (pbl_bt_bond_get(&entry.identity, nullptr) != 0) {
     return;
   }
 
-  bt_link_copy_peer_name(name, sizeof(name));
-  bt_bonding_set_peer_name(&desc.peer_id_addr, name);
+  bt_bonding_set_peer_name(&entry.identity, entry.name);
   pbl_wire_publish(&bt_peer_name_chan, nullptr);
 }
 
 static void prv_peer_name_cb(uint16_t conn_handle, const char *name) {
+  struct ble_gap_conn_desc desc;
   bool known = false;
 
+  if (ble_gap_conn_find(conn_handle, &desc) != 0) {
+    return;
+  }
+
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  if (conn_handle == s_conn_handle) {
-    strncpy(s_peer_name, name, sizeof(s_peer_name) - 1);
-    s_peer_name[sizeof(s_peer_name) - 1] = '\0';
+  struct peer_name *entry = prv_peer_name_entry(conn_handle);
+  if (entry == nullptr) {
+    for (size_t i = 0U; i < PBL_ARRAY_SIZE(s_peer_names); i++) {
+      if (s_peer_names[i].conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        entry = &s_peer_names[i];
+        break;
+      }
+    }
+  }
+  if (entry != nullptr) {
+    entry->conn_handle = conn_handle;
+    entry->identity = desc.peer_id_addr;
+    strncpy(entry->name, name, sizeof(entry->name) - 1);
+    entry->name[sizeof(entry->name) - 1] = '\0';
     known = true;
   }
   pbl_mutex_unlock(&s_lock);
@@ -360,22 +430,53 @@ static void prv_peer_name_cb(uint16_t conn_handle, const char *name) {
    * updated and name-change subscribers are notified. The name goes to
    * flash, not from the host task. */
   if (known) {
-    (void)pbl_sys_work_call(prv_peer_name_changed_cb, nullptr);
+    (void)pbl_sys_work_call(prv_peer_name_changed_cb, (void *)(uintptr_t)conn_handle);
   }
 }
 
 void bt_link_read_peer_name(void) {
-  const uint16_t conn_handle = bt_link_get_conn_handle();
+  uint16_t conn_handles[MYNEWT_VAL(BLE_MAX_CONNECTIONS)];
+  uint8_t num_connections;
 
-  if (conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-    pbl_bt_gapc_read_name(conn_handle, prv_peer_name_cb);
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  num_connections = s_num_connections;
+  for (uint8_t i = 0U; i < num_connections; i++) {
+    conn_handles[i] = s_conn_handles[i];
   }
+  pbl_mutex_unlock(&s_lock);
+
+  for (uint8_t i = 0U; i < num_connections; i++) {
+    pbl_bt_gapc_read_name(conn_handles[i], prv_peer_name_cb);
+  }
+}
+
+// s_lock must be held.
+static void prv_copy_peer_name(const struct peer_name *entry, char *name, size_t size) {
+  if (size == 0U) {
+    return;
+  }
+
+  strncpy(name, (entry != nullptr) ? entry->name : "", size);
+  name[size - 1] = '\0';
 }
 
 void bt_link_copy_peer_name(char *name, size_t size) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  strncpy(name, s_peer_name, size);
-  name[size - 1] = '\0';
+  prv_copy_peer_name(prv_peer_name_entry(s_conn_handle), name, size);
+  pbl_mutex_unlock(&s_lock);
+}
+
+void bt_link_copy_peer_name_for(const ble_addr_t *identity, char *name, size_t size) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const struct peer_name *entry = nullptr;
+  for (size_t i = 0U; i < PBL_ARRAY_SIZE(s_peer_names); i++) {
+    if (s_peer_names[i].conn_handle != BLE_HS_CONN_HANDLE_NONE &&
+        ble_addr_cmp(&s_peer_names[i].identity, identity) == 0) {
+      entry = &s_peer_names[i];
+      break;
+    }
+  }
+  prv_copy_peer_name(entry, name, size);
   pbl_mutex_unlock(&s_lock);
 }
 

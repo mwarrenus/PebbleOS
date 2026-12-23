@@ -25,6 +25,7 @@
 #include <pebble/applib/graphics/fonts.h>
 #include <pebble/applib/graphics/graphics.h>
 #include <pebble/applib/graphics/gtypes.h>
+#include <pebble/applib/graphics/text.h>
 #include <pebble/applib/ui/status_bar_layer.h>
 #include <pebble/apps/system/settings/menu.h>
 #include <pebble/graphics/fonts/fonts.h>
@@ -150,7 +151,7 @@ static void prv_add_ble_remote(const struct pbl_bt_bond_info *info, void *contex
   remote->ble.connected = bt_link_is_connected_to(&info->addr);
   if (remote->ble.connected && (!bt_bonding_get_peer_name(&info->addr, name) || name[0] == '\0')) {
     // Fall back to the live connection's device name if it is not stored yet.
-    bt_link_copy_peer_name(name, sizeof(name));
+    bt_link_copy_peer_name_for(&info->addr, name, sizeof(name));
     prv_copy_device_name_with_fallback(remote, name);
   }
 
@@ -328,8 +329,53 @@ static void prv_draw_stored_remote_item_rect(GContext *ctx, const Layer *cell_la
 static void prv_draw_stored_remote_item_round(GContext *ctx, const Layer *cell_layer,
                                               const char *remote_name, const char *connected_string,
                                               const char *le_string, int phone_idx) {
-  (void)phone_idx;
+  // The round cell only renders the subtitle for the highlighted row, so only draw the
+  // multi-phone indicator pips when the "Connected" text they annotate is actually visible.
+  const bool has_indicator = (phone_idx >= 0 && connected_string && connected_string[0] != '\0' &&
+                              menu_cell_layer_is_highlighted(cell_layer));
   menu_cell_basic_draw(ctx, cell_layer, remote_name, connected_string, nullptr);
+
+  if (has_indicator) {
+    const GFont title_font = system_theme_get_font(TextStyleFont_MenuCellTitle);
+    const int16_t title_height = fonts_get_font_height(title_font);
+    const GFont subtitle_font = system_theme_get_font(TextStyleFont_MenuCellSubtitle);
+    const int16_t subtitle_height = fonts_get_font_height(subtitle_font);
+
+    // Match the one-column round cell layout: the title + subtitle block is vertically
+    // centered and the subtitle text is horizontally centered in the cell.
+    const int16_t subtitle_y =
+        (cell_layer->bounds.size.h - title_height - subtitle_height) / 2 + title_height;
+    const GRect measure_box = GRect(0, 0, cell_layer->bounds.size.w, subtitle_height);
+    const int16_t text_w = app_graphics_text_layout_get_content_size(
+                               connected_string, subtitle_font, measure_box,
+                               GTextOverflowModeFill, GTextAlignmentCenter)
+                               .w;
+    const int16_t pip_x = cell_layer->bounds.size.w / 2 - text_w / 2 - 6;
+    // Same visual-centering tweak as the rect renderer: glyphs sit on the baseline near
+    // the bottom of the line box.
+    const int16_t pip_cy = subtitle_y + subtitle_height - (subtitle_height * 7 / 24);
+
+    const bool is_highlighted = menu_cell_layer_is_highlighted(cell_layer);
+    GColor indicator_color = is_highlighted ? GColorWhite : GColorBlack;
+#if PBL_COLOR
+    if (!is_highlighted) {
+      indicator_color = GColorDarkGray;
+    }
+#endif
+    graphics_context_set_fill_color(ctx, indicator_color);
+
+    if (phone_idx == 0) {
+      // Phone 1: single dot
+      const GRect pip = GRect(pip_x, pip_cy - 1, 2, 3);
+      graphics_fill_rect(ctx, &pip);
+    } else if (phone_idx == 1) {
+      // Phone 2: two dots
+      const GRect pip1 = GRect(pip_x, pip_cy - 4, 2, 3);
+      const GRect pip2 = GRect(pip_x, pip_cy + 1, 2, 3);
+      graphics_fill_rect(ctx, &pip1);
+      graphics_fill_rect(ctx, &pip2);
+    }
+  }
 }
 #endif // PBL_ROUND
 
@@ -437,8 +483,10 @@ static void prv_draw_hint(GContext *ctx, SettingsBluetoothData *data, const GRec
 }
 #endif
 
-static void prv_send_test_notification(uint8_t phone_idx, const char *title, const char *body) {
+static void prv_send_test_notification(uint8_t phone_idx, const char *app_name,
+                                       const char *title, const char *body) {
   AttributeList attr_list = {};
+  attribute_list_add_cstring(&attr_list, AttributeIdAppName, app_name);
   attribute_list_add_cstring(&attr_list, AttributeIdTitle, title);
   attribute_list_add_cstring(&attr_list, AttributeIdBody, body);
 
@@ -458,7 +506,6 @@ static void prv_send_test_notification(uint8_t phone_idx, const char *title, con
   attribute_list_destroy_list(&dismiss_attr);
   if (item) {
     item->header.phone_idx = phone_idx;
-    item->header.ancs_notif = (phone_idx == 1);
     notifications_add_notification(item);
     timeline_item_destroy(item);
   }
@@ -563,11 +610,11 @@ static void prv_select_click_cb(SettingsCallbacks *context, uint16_t row) {
     return;
   }
   if (row == num_remotes + 2 && pbl_bt_get_max_phones() > 1) {
-    prv_send_test_notification(0, "Android (Phone 1)", "Message received from Android device.");
+    prv_send_test_notification(0, "Android", "Phone 1", "Message received from Android device.");
     return;
   }
   if (row == num_remotes + 3 && pbl_bt_get_max_phones() > 1) {
-    prv_send_test_notification(1, "iPhone (Phone 2)", "Message received from iPhone device.");
+    prv_send_test_notification(1, "iPhone", "Phone 2", "Message received from iPhone device.");
     return;
   }
 }

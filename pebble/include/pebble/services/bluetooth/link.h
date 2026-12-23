@@ -77,7 +77,7 @@ void bt_link_enforce_max_connections(void);
 bool bt_link_is_connected_to(const ble_addr_t *identity);
 
 /**
- * @brief Read the device name of the peer.
+ * @brief Read the device name of each connected peer.
  *
  * The name of a bonded peer is kept with its bond, and @ref bt_peer_name_chan is
  * published on when it changes.
@@ -85,12 +85,21 @@ bool bt_link_is_connected_to(const ble_addr_t *identity);
 void bt_link_read_peer_name(void);
 
 /**
- * @brief Copy the device name of the peer, empty until it has been read.
+ * @brief Copy the device name of the primary peer, empty until it has been read.
  *
  * @param[out] name The name.
  * @param size Size of @p name.
  */
 void bt_link_copy_peer_name(char *name, size_t size);
+
+/**
+ * @brief Copy the device name of a connected peer, empty until it has been read.
+ *
+ * @param identity Identity address of the peer.
+ * @param[out] name The name.
+ * @param size Size of @p name.
+ */
+void bt_link_copy_peer_name_for(const ble_addr_t *identity, char *name, size_t size);
 
 /** @brief Tell that a bond was added: the link may be the gateway's now. */
 void bt_link_handle_bond_added(void);

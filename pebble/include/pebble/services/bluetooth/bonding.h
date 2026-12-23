@@ -30,7 +30,8 @@ typedef struct {
  *
  * At most max_phones bonds are kept (see pbl_bt_get_max_phones()): bonding with a new peer
  * deletes the excess. The stack's store shares one of them with the PRF store, which the
- * recovery firmware uses. The PRF store also has that phone's name and the root keys.
+ * recovery firmware uses. The PRF store also has that phone's name and the root keys. The
+ * name of each bonded peer is kept with its bond, so every phone has its name stored.
  * @{
  */
 
