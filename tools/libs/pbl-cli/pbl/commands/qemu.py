@@ -55,6 +55,11 @@ class Qemu(_QemuCommand):
             "/dev/cu.usbmodem1101, or any QEMU -serial spec (builds with "
             "CONFIG_BT_HCI_UART only)",
         )
+        parser.add_argument(
+            "--no-stdio-monitor",
+            action="store_true",
+            help="Do not attach a QEMU monitor to stdio (keeps emulator running in background without stdin)",
+        )
         return parser
 
     def do_run(self, args, unknown):
@@ -80,7 +85,13 @@ class Qemu(_QemuCommand):
             )
 
         return self.run_shell(
-            self._command_line(build, decoration, spi_flash, args.bt_hci)
+            self._command_line(
+                build,
+                decoration,
+                spi_flash,
+                args.bt_hci,
+                stdio_monitor=not args.no_stdio_monitor,
+            )
         )
 
     def _decoration(self, build, requested):
@@ -118,7 +129,7 @@ class Qemu(_QemuCommand):
             "-drive", f"if=mtd,format=raw,file={spi_flash}",
         ]
 
-    def _command_line(self, build, decoration, spi_flash, bt_hci):
+    def _command_line(self, build, decoration, spi_flash, bt_hci, stdio_monitor=True):
         qemu = os.getenv("PEBBLE_QEMU_BIN")
         if not qemu or not (os.path.isfile(qemu) and os.access(qemu, os.X_OK)):
             qemu = build.tool("qemu") or "qemu-pebble"
@@ -139,7 +150,10 @@ class Qemu(_QemuCommand):
         launch = [
             qemu,
             "-rtc", "base=localtime",
-            "-monitor", "stdio",
+        ]
+        if stdio_monitor:
+            launch += ["-monitor", "stdio"]
+        launch += [
             "-monitor", f"unix:{monitor},server=on,wait=off",
             "-qmp", f"unix:{qmp},server=on,wait=off",
             "-s",
