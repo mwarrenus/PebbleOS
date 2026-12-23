@@ -15,6 +15,7 @@ typedef struct GAPLEConnection GAPLEConnection;
 typedef struct StoredRemoteBLE {
   pbl_bt_bonding_id_t bonding;
   GAPLEConnection *connection;
+  int phone_idx;
 #ifdef CONFIG_HRM
   bool is_sharing_heart_rate;
 #endif

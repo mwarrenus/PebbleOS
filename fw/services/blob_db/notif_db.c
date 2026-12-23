@@ -48,7 +48,9 @@ status_t notif_db_insert(const uint8_t *key, int key_len, const uint8_t *val, in
     struct CommSession *session = blob_db_get_active_session();
     pbl_bt_bonding_id_t bonding = ppogatt_get_bonding_id_for_session(session);
     int idx = bt_persistent_storage_get_ble_pairing_index_by_id(bonding);
-    notification.header.phone_idx = (idx == 1) ? 1 : 0;
+    if (idx >= 0) {
+      notification.header.phone_idx = (idx == 1) ? 1 : 0;
+    }
     notification_storage_store(&notification);
     PBL_LOG_INFO("Notification added: %s", uuid_string);
     notifications_handle_notification_added(id);

@@ -44,6 +44,10 @@
 #include <shell/normal/app_idle_timeout.h>
 #include <shell/system_theme.h>
 
+#if defined(CONFIG_QEMU)
+#include <comm/qemu/transport.h>
+#endif
+
 #define HEADER_BUFFER_SIZE 22
 
 #define SHARING_HEART_RATE_EXTRA_HEIGHT_PX (18)
@@ -84,6 +88,7 @@ typedef struct SettingsBluetoothData {
   char header_buffer[HEADER_BUFFER_SIZE];
   ToggleState toggle_state;
   bool did_enable_pairability;
+  uint8_t max_phones;
 
   EventServiceInfo bt_airplane_event_info;
   EventServiceInfo bt_connection_event_info;
@@ -105,19 +110,19 @@ static void settings_bluetooth_toggle_airplane_mode(SettingsBluetoothData *data)
 }
 
 bool is_remote_connected(StoredRemote *remote) {
+#if defined(CONFIG_QEMU)
+  return qemu_transport_is_connected();
+#else
   return (remote->ble.connection != nullptr);
+#endif
 }
 
 static int remote_comparator(StoredRemote *remote, StoredRemote *other) {
   if (is_remote_connected(remote) != is_remote_connected(other)) {
     return is_remote_connected(remote) ? -1 : 1;
   }
-  if (bt_persistent_storage_get_max_phones() > 1) {
-    int idx_remote = bt_persistent_storage_get_ble_pairing_index_by_id(remote->ble.bonding);
-    int idx_other = bt_persistent_storage_get_ble_pairing_index_by_id(other->ble.bonding);
-    if (idx_remote >= 0 && idx_other >= 0 && idx_remote != idx_other) {
-      return (idx_remote < idx_other) ? -1 : 1;
-    }
+  if (remote->ble.phone_idx != other->ble.phone_idx) {
+    return (remote->ble.phone_idx < other->ble.phone_idx) ? -1 : 1;
   }
   return strncmp(remote->name, other->name, sizeof(remote->name));
 }
@@ -151,6 +156,7 @@ static void prv_add_ble_remote(struct pbl_bt_device_internal *device, struct pbl
 
   StoredRemote *remote = stored_remote_create();
   remote->ble.bonding = *id;
+  remote->ble.phone_idx = list_count(data->remote_list_head);
   prv_copy_device_name_with_fallback(remote, name);
   add_remote(data, remote);
 }
@@ -188,6 +194,7 @@ static void prv_clear_remote_list(SettingsBluetoothData *data) {
 }
 
 static void prv_reload_remote_list(SettingsBluetoothData *data) {
+  data->max_phones = bt_persistent_storage_get_max_phones();
   prv_clear_remote_list(data);
   prv_add_ble_remotes(data);
 }
@@ -212,8 +219,6 @@ void settings_bluetooth_update_remotes(SettingsBluetoothData *data) {
 }
 
 //////////
-
-static SettingsBluetoothData *s_bluetooth_data = nullptr;
 
 static void prv_update_pairability(SettingsBluetoothData *data) {
   if (!data) {
@@ -428,8 +433,8 @@ static void draw_stored_remote_item(GContext *ctx, const Layer *cell_layer, uint
            : nullptr);
 
   int phone_idx = -1;
-  if (connected && (bt_persistent_storage_get_max_phones() > 1)) {
-    phone_idx = bt_persistent_storage_get_ble_pairing_index_by_id(remote->ble.bonding);
+  if (connected && (data->max_phones > 1)) {
+    phone_idx = remote->ble.phone_idx;
     if (phone_idx < 0) {
       phone_idx = (int)device_index;
     }
