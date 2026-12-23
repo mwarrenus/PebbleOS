@@ -118,10 +118,15 @@ def build_shim(shim_s, dest_dir):
     if os.path.exists(shim_a):
         os.remove(shim_a)
 
-    with tempfile.TemporaryDirectory() as obj_dir:
+    with tempfile.TemporaryDirectory(dir=dest_dir) as obj_dir:
         objs = [os.path.join(obj_dir, "pebble.o"), os.path.join(obj_dir, "entry.o")]
         _compile(shim_s, objs[0], ["-fPIC"])
-        _compile(ENTRY_SRC, objs[1], ENTRY_CFLAGS)
+        entry_flags = list(ENTRY_CFLAGS)
+        build_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(dest_dir))))
+        picolibc_specs = os.path.join(build_dir, "picolibc", "install", "lib", "picolibc.specs")
+        if os.path.exists(picolibc_specs):
+            entry_flags.append(f"-specs={picolibc_specs}")
+        _compile(ENTRY_SRC, objs[1], entry_flags)
 
         ar_process = subprocess.Popen(
             ["arm-none-eabi-ar", "rcs", shim_a, *objs],
@@ -135,9 +140,11 @@ def build_shim(shim_s, dest_dir):
 
 
 def make_app_shim_lib(functions, sdk_lib_dir):
-    temp_asm_fd, temp_asm_file = tempfile.mkstemp(suffix="pbl_shim.s")
+    temp_asm_fd, temp_asm_file = tempfile.mkstemp(suffix="pbl_shim.s", dir=sdk_lib_dir)
     os.close(temp_asm_fd)
     with open(temp_asm_file, "w") as shim_s:
         shim_s.write(gen_shim_asm(functions))
 
     build_shim(temp_asm_file, sdk_lib_dir)
+    if os.path.exists(temp_asm_file):
+        os.remove(temp_asm_file)

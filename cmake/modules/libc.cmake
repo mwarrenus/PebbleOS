@@ -168,8 +168,7 @@ elseif(CONFIG_LIBC_PICOLIBC)
   endif()
   set(PBL_LIBC_LINK_FLAGS -nostartfiles)
   set(PBL_LIBC_LIBS m gcc)
-  # picolibc.specs supplies both the headers (cpp -isystem) and the libc
-  # link, so it belongs on the compile and the link line.
+  set(PBL_PICOLIBC_SPECS ${pbl_picolibc_specs} CACHE INTERNAL "picolibc.specs path")
   pbl_libc_add_flags(-specs=${pbl_picolibc_specs} ${pbl_default_source_define}
                      ${pbl_sniprintf_defines})
 elseif(CONFIG_LIBC_HOST)

@@ -183,6 +183,9 @@ def generate_shim_files(
     compiler_flags = [f"-D{d}" for d in platform_info["DEFINES"]]
 
     compiler_flags.append(f"-I{pbl_root_dir}/kernel/arch/arm/include")
+    picolibc_inc = os.path.join(pbl_output_dir, "picolibc", "install", "include")
+    if os.path.isdir(picolibc_inc):
+        compiler_flags.append(f"-I{picolibc_inc}")
     if autoconf:
         compiler_flags.extend(["-imacros", autoconf])
 

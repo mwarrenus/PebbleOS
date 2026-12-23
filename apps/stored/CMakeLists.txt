@@ -38,6 +38,9 @@ set(sdk_flags
   -fPIE
   -Os
 )
+if(PBL_PICOLIBC_SPECS)
+  list(APPEND sdk_flags -specs=${PBL_PICOLIBC_SPECS})
+endif()
 if(sdk_version_major EQUAL 5 AND sdk_version_minor GREATER 19)
   # Newer toolchains default time_t to 64-bit; apps expect 32-bit.
   list(APPEND sdk_flags -D_TIME_H_ -Dtime_t=long)
@@ -119,6 +122,7 @@ function(pbl_stored_app name)
   target_link_options(stored_app_${name} PRIVATE
     -mcpu=cortex-m3
     -mthumb
+    -nostartfiles
     -Wl,--gc-sections
     -Wl,--warn-common
     -fPIE
@@ -127,6 +131,9 @@ function(pbl_stored_app name)
     ${app_rwx_flags}
     -T${app_ldscript}
   )
+  if(PBL_PICOLIBC_SPECS)
+    target_link_options(stored_app_${name} PRIVATE -specs=${PBL_PICOLIBC_SPECS})
+  endif()
   set_property(TARGET stored_app_${name} APPEND PROPERTY
     LINK_DEPENDS ${app_ldscript})
 
