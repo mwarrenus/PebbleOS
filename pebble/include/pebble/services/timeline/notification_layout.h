@@ -309,6 +309,11 @@ TimelineResourceId notification_layout_get_fallback_icon_id(TimelineItemType ite
 bool notification_layout_has_banner_title(const LayoutLayer *layout);
 
 /**
+ * @brief Left padding of the banner icon, shifted right when multi-phone indicators are shown.
+ */
+int16_t notification_layout_get_banner_icon_left_padding(void);
+
+/**
  * @brief Get the banner title's frame relative to the banner top and the x origin that centers it
  * on the full-screen peek splash.
  * @return true if the layout has a banner title.

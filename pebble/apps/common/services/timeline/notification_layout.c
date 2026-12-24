@@ -16,6 +16,7 @@
 #include <pebble/services/clock.h>
 #include <pebble/services/notifications/alerts_preferences_private.h>
 #include <pebble/services/notifications/notification_image.h>
+#include <pebble/services/notifications/notifications.h>
 #include <pebble/services/timeline/notification_jumboji_table.h>
 #include <pebble/services/timeline/notification_layout.h>
 #include <pebble/services/timeline/timeline_resources.h>
@@ -38,6 +39,10 @@
 
 #define LAYOUT_MAX_HEIGHT 2500
 #define CARD_MARGIN       PBL_IF_ROUND_ELSE(12, 10)
+#if PBL_RECT
+#define BANNER_INDICATOR_PIP_X              5
+#define BANNER_INDICATOR_EXTRA_LEFT_PADDING 5
+#endif
 //! Inset of the card text from the round display edge
 #define CARD_TEXT_FLOW_INSET 8
 // All paddings relate to padding above the object unless othersize noted
@@ -340,8 +345,8 @@ static bool prv_fits_banner_title(const char *text) {
 #if NOTIFICATION_LAYOUT_BANNER_TITLE
   const NotificationStyle *style = &s_notification_styles[prv_content_size()];
   const GFont font = fonts_get_system_font(style->banner_font_key);
-  const int16_t text_x =
-      CARD_ICON_LEFT_PADDING + NOTIFICATION_TINY_RESOURCE_HEIGHT + BANNER_TITLE_LEFT_GAP;
+  const int16_t text_x = notification_layout_get_banner_icon_left_padding() +
+                         NOTIFICATION_TINY_RESOURCE_HEIGHT + BANNER_TITLE_LEFT_GAP;
   const int16_t box_w = PBL_DISPLAY_WIDTH - text_x - BANNER_TITLE_RIGHT_MARGIN;
 #else
   const GFont font = system_theme_get_font_for_size(prv_content_size(), TextStyleFont_Header);
@@ -911,9 +916,9 @@ static void prv_card_init(NotificationLayout *layout, AttributeList *attributes,
 #if NOTIFICATION_LAYOUT_BANNER_TITLE
   // Left-aligned beside the banner title, or centered when there is none
   const bool has_banner_title = prv_has_banner_title(layout);
-  const int16_t origin_x = has_banner_title
-                               ? (frame->origin.x + CARD_ICON_LEFT_PADDING)
-                               : (frame->origin.x + (frame->size.w / 2) - (icon_size.w / 2));
+  const int16_t origin_x =
+      has_banner_title ? (frame->origin.x + notification_layout_get_banner_icon_left_padding())
+                       : (frame->origin.x + (frame->size.w / 2) - (icon_size.w / 2));
 #else
   const int16_t origin_x = frame->origin.x + (frame->size.w / 2) - (icon_size.w / 2);
 #endif
@@ -1046,7 +1051,8 @@ static bool prv_banner_title_get(const NotificationLayout *layout, BannerTitle *
 
   KinoReel *reel = kino_layer_get_reel((KinoLayer *)&layout->icon_layer);
   const int16_t icon_w = reel ? kino_reel_get_size(reel).w : NOTIFICATION_TINY_RESOURCE_HEIGHT;
-  const int16_t text_x = CARD_ICON_LEFT_PADDING + icon_w + BANNER_TITLE_LEFT_GAP;
+  const int16_t text_x =
+      notification_layout_get_banner_icon_left_padding() + icon_w + BANNER_TITLE_LEFT_GAP;
   // Center the caps on the icon
   const int16_t icon_center_y = CARD_ICON_UPPER_PADDING + NOTIFICATION_TINY_RESOURCE_HEIGHT / 2;
   title->box = (GRect){
@@ -1223,6 +1229,16 @@ bool notification_layout_has_banner_title(const LayoutLayer *layout_ref) {
 #endif
 }
 
+int16_t notification_layout_get_banner_icon_left_padding(void) {
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+  return CARD_ICON_LEFT_PADDING + (notifications_are_multi_phone_indicators_enabled()
+                                       ? BANNER_INDICATOR_EXTRA_LEFT_PADDING
+                                       : 0);
+#else
+  return 0;
+#endif
+}
+
 bool notification_layout_get_banner_title_frame(const LayoutLayer *layout_ref,
                                                 GRect *banner_frame_out, int16_t *splash_x_out) {
 #if NOTIFICATION_LAYOUT_BANNER_TITLE
@@ -1380,6 +1396,26 @@ static PBL_NOINLINE void prv_card_render_internal(NotificationLayout *layout, GC
     prv_draw_banner_title(layout, ctx, 0, marquee ? marquee->offset : 0,
                           marquee ? marquee->text_w : 0, marquee && marquee->scrolling);
 #endif
+    if (notifications_are_multi_phone_indicators_enabled()) {
+      const uint8_t phone_idx = timeline_item_get_phone_idx(layout->info.item);
+      const GColor indicator_color = gcolor_legible_over(colors->bg_color);
+      graphics_context_set_fill_color(ctx, indicator_color);
+
+      const int16_t pip_x = BANNER_INDICATOR_PIP_X;
+      const int16_t pip_cy = LAYOUT_BANNER_HEIGHT_RECT / 2;
+
+      if (phone_idx == 0) {
+        // Phone 1: single pip / dot
+        const GRect pip = GRect(pip_x, pip_cy - 1, 3, 3);
+        graphics_fill_rect(ctx, &pip);
+      } else if (phone_idx == 1) {
+        // Phone 2: double vertical pips / dots
+        const GRect pip1 = GRect(pip_x, pip_cy - 4, 3, 3);
+        const GRect pip2 = GRect(pip_x, pip_cy + 2, 3, 3);
+        graphics_fill_rect(ctx, &pip1);
+        graphics_fill_rect(ctx, &pip2);
+      }
+    }
 #endif
   }
 

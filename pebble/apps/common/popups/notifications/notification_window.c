@@ -532,7 +532,7 @@ PBL_T_STATIC void prv_hide_peek_layer(void *context) {
   GRect frame = peek_layer->layer.frame;
 #if NOTIFICATION_LAYOUT_BANNER_TITLE
   frame.origin.x = has_banner_title
-                       ? CARD_ICON_LEFT_PADDING
+                       ? notification_layout_get_banner_icon_left_padding()
                        : ((frame.size.w / 2) - (NOTIFICATION_TINY_RESOURCE_SIZE.w / 2));
 #else
   frame.origin.x = (frame.size.w / 2) - (NOTIFICATION_TINY_RESOURCE_SIZE.w / 2);
