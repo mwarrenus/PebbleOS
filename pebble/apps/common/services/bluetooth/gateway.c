@@ -135,10 +135,10 @@ static void prv_slot_services_changed_main_cb(void *data) {
   pbl_pp_gatt_handle_services_changed_for(slot->conn_handle);
 #endif
 #if defined(CONFIG_BT_ANCS_CLIENT)
-  ancs_handle_services_changed();
+  ancs_handle_services_changed_for(slot->conn_handle);
 #endif
 #if defined(CONFIG_BT_AMS_CLIENT)
-  ams_handle_services_changed();
+  ams_handle_services_changed_for(slot->conn_handle);
 #endif
 }
 
@@ -255,6 +255,12 @@ static void prv_disconnected_conn_main_cb(void *data) {
 
 #if defined(CONFIG_PP_TRANSPORT_GATT)
   pbl_pp_gatt_disconnect(conn_handle);
+#endif
+#if defined(CONFIG_BT_AMS_CLIENT)
+  ams_destroy_conn(conn_handle);
+#endif
+#if defined(CONFIG_BT_ANCS_CLIENT)
+  ancs_destroy_conn(conn_handle);
 #endif
 }
 

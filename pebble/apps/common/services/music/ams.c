@@ -17,6 +17,9 @@
 #include <pbl/util/size.h>
 #include <pbl/util/units.h>
 
+#if __has_include(<nimble/ble.h>)
+#include <host/ble_gap.h>
+#endif
 #include <pebble/core/event_loop.h>
 #include <pebble/core/pebble_tasks.h>
 #include <pebble/services/music_ams.h>
@@ -39,6 +42,8 @@ typedef struct {
   uint16_t conn_handle;
   //! Whether the service was found: its characteristics can be used.
   bool discovered;
+  //! True once discovery completed with an error on the current connection.
+  bool discovery_failed;
   //! Index in s_registrations.
   uint8_t next_entity_to_register;
   //! Whether a registration awaits its answer.
@@ -49,6 +54,70 @@ typedef struct {
 static AMSClient *s_ams_client;
 
 PBL_BT_AMS_CLIENT_DEFINE(s_client);
+
+#define AMS_MAX_CONNS 2
+
+typedef struct {
+  uint16_t conn_handle;
+  bool tried;
+} AMSConnSlot;
+
+static AMSConnSlot s_ams_conns[AMS_MAX_CONNS];
+static uint8_t s_ams_num_conns;
+
+static void prv_ams_client_start(void);
+
+static void prv_ams_conns_add(uint16_t conn_handle) {
+  for (uint8_t i = 0U; i < s_ams_num_conns; i++) {
+    if (s_ams_conns[i].conn_handle == conn_handle) {
+      return;
+    }
+  }
+  if (s_ams_num_conns < AMS_MAX_CONNS) {
+    s_ams_conns[s_ams_num_conns++] = (AMSConnSlot){
+      .conn_handle = conn_handle,
+      .tried = false,
+    };
+  }
+}
+
+static void prv_ams_conns_mark_tried(uint16_t conn_handle, bool tried) {
+  for (uint8_t i = 0U; i < s_ams_num_conns; i++) {
+    if (s_ams_conns[i].conn_handle == conn_handle) {
+      s_ams_conns[i].tried = tried;
+      return;
+    }
+  }
+}
+
+static void prv_ams_conns_remove(uint16_t conn_handle) {
+  for (uint8_t i = 0U; i < s_ams_num_conns; i++) {
+    if (s_ams_conns[i].conn_handle == conn_handle) {
+      for (uint8_t j = i; j + 1U < s_ams_num_conns; j++) {
+        s_ams_conns[j] = s_ams_conns[j + 1U];
+      }
+      s_ams_num_conns--;
+      return;
+    }
+  }
+}
+
+static bool prv_ams_try_next_unprobed_conn(void) {
+  if (!s_ams_client) {
+    return false;
+  }
+  for (uint8_t i = 0U; i < s_ams_num_conns; i++) {
+    if (!s_ams_conns[i].tried && s_ams_conns[i].conn_handle != s_ams_client->conn_handle) {
+      s_ams_conns[i].tried = true;
+      pbl_bt_ams_client_stop(&s_client);
+      s_ams_client->conn_handle = s_ams_conns[i].conn_handle;
+      s_ams_client->discovery_failed = false;
+      prv_ams_client_start();
+      return true;
+    }
+  }
+  return false;
+}
 
 //! No command.
 #define COMMAND_INVALID (-1)
@@ -577,9 +646,12 @@ static void prv_client_event_main_cb(void *data) {
           prv_invalidate_all_references();
         }
         if (event->status == 0) {
+          s_ams_client->discovery_failed = false;
           prv_handle_service_discovered();
         } else {
           PBL_LOG_DBG("No AMS (%d)", event->status);
+          s_ams_client->discovery_failed = true;
+          prv_ams_try_next_unprobed_conn();
         }
         break;
       case ClientEventSubscribed:
@@ -660,16 +732,43 @@ static const struct pbl_bt_ams_client_cb s_client_cb = {
 // -------------------------------------------------------------------------------------------------
 // Interface towards the gateway
 
-void ams_create(uint16_t conn_handle) {
-  PBL_ASSERTN(!s_ams_client);
-  s_ams_client = (AMSClient *)pbl_zalloc_check(sizeof(AMSClient));
-  s_ams_client->conn_handle = conn_handle;
-
+static void prv_ams_client_start(void) {
   ++s_session;
-  const int rc = pbl_bt_ams_client_start(&s_client, conn_handle, &s_client_cb);
+  const int rc = pbl_bt_ams_client_start(&s_client, s_ams_client->conn_handle, &s_client_cb);
   if (rc != 0) {
     PBL_LOG_ERR("Could not look for AMS (%d)", rc);
   }
+}
+
+static void prv_ams_destroy_client_only(void) {
+  if (!s_ams_client) {
+    return;
+  }
+  pbl_bt_ams_client_stop(&s_client);
+  ++s_session;
+  prv_set_connected(false);
+
+  pbl_free(s_ams_client);
+  s_ams_client = nullptr;
+}
+
+void ams_create(uint16_t conn_handle) {
+  prv_ams_conns_add(conn_handle);
+  if (s_ams_client != nullptr) {
+    if (s_ams_client->conn_handle != conn_handle && !s_ams_client->discovered &&
+        s_ams_client->discovery_failed) {
+      prv_ams_conns_mark_tried(conn_handle, true);
+      pbl_bt_ams_client_stop(&s_client);
+      s_ams_client->conn_handle = conn_handle;
+      s_ams_client->discovery_failed = false;
+      prv_ams_client_start();
+    }
+    return;
+  }
+  prv_ams_conns_mark_tried(conn_handle, true);
+  s_ams_client = (AMSClient *)pbl_zalloc_check(sizeof(AMSClient));
+  s_ams_client->conn_handle = conn_handle;
+  prv_ams_client_start();
 }
 
 void ams_handle_services_changed(void) {
@@ -684,16 +783,38 @@ void ams_handle_services_changed(void) {
   }
 }
 
-void ams_destroy(void) {
+void ams_handle_services_changed_for(uint16_t conn_handle) {
   if (!s_ams_client) {
     return;
   }
-  pbl_bt_ams_client_stop(&s_client);
-  ++s_session;
-  prv_set_connected(false);
+  if (s_ams_client->conn_handle == conn_handle) {
+    ams_handle_services_changed();
+    return;
+  }
+  if (!s_ams_client->discovered && s_ams_client->discovery_failed) {
+    prv_ams_conns_mark_tried(conn_handle, true);
+    pbl_bt_ams_client_stop(&s_client);
+    s_ams_client->conn_handle = conn_handle;
+    s_ams_client->discovery_failed = false;
+    prv_ams_client_start();
+  }
+}
 
-  pbl_free(s_ams_client);
-  s_ams_client = nullptr;
+void ams_destroy(void) {
+  s_ams_num_conns = 0U;
+  prv_ams_destroy_client_only();
+}
+
+void ams_destroy_conn(uint16_t conn_handle) {
+  prv_ams_conns_remove(conn_handle);
+  if (!s_ams_client || s_ams_client->conn_handle != conn_handle) {
+    return;
+  }
+  prv_ams_destroy_client_only();
+  if (s_ams_num_conns > 0U) {
+    s_ams_conns[0].tried = false;
+    ams_create(s_ams_conns[0].conn_handle);
+  }
 }
 
 static void prv_send_command_main_task_cb(void *data) {
@@ -719,4 +840,25 @@ bool ams_is_registered_for_all_entity_updates(void) {
     return false;
   }
   return prv_is_entity_update_registration_done();
+}
+
+bool ams_get_peer_addr(ble_addr_t *addr_out) {
+#if __has_include(<nimble/ble.h>)
+  struct ble_gap_conn_desc desc;
+
+  if (!s_ams_client || !addr_out || ble_gap_conn_find(s_ams_client->conn_handle, &desc) != 0) {
+    return false;
+  }
+  *addr_out = desc.peer_id_addr;
+  return true;
+#else
+  (void)addr_out;
+  return false;
+#endif
+}
+
+bool ams_is_connected_to_peer(const ble_addr_t *addr) {
+  ble_addr_t peer_addr;
+
+  return addr && ams_get_peer_addr(&peer_addr) && memcmp(&peer_addr, addr, sizeof(peer_addr)) == 0;
 }

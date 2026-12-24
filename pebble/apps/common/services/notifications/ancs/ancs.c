@@ -23,6 +23,9 @@
 #include <pbl/util/testing.h>
 #include <pbl/util/units.h>
 
+#if __has_include(<nimble/ble.h>)
+#include <host/ble_gap.h>
+#endif
 #include <pebble/core/event_loop.h>
 #include <pebble/services/evented_timer.h>
 #include <pebble/services/notifications/ancs/ancs.h>
@@ -137,6 +140,8 @@ typedef struct ANCSClient {
   uint16_t conn_handle;
   //! Whether the service was found: its characteristics can be used.
   bool discovered;
+  //! True once discovery completed with an error on the current connection.
+  bool discovery_failed;
   struct pbl_wallclock_work is_alive_work;
   struct pbl_wallclock_work is_alive_response_work;
   // Watchdog for the in-flight Control Point request.
@@ -155,6 +160,70 @@ typedef struct ANCSClient {
 } ANCSClient;
 
 static ANCSClient *s_ancs_client;
+
+#define ANCS_MAX_CONNS 2
+
+typedef struct {
+  uint16_t conn_handle;
+  bool tried;
+} ANCSConnSlot;
+
+static ANCSConnSlot s_ancs_conns[ANCS_MAX_CONNS];
+static uint8_t s_ancs_num_conns;
+
+static void prv_client_start(void);
+
+static void prv_conns_add(uint16_t conn_handle) {
+  for (uint8_t i = 0U; i < s_ancs_num_conns; i++) {
+    if (s_ancs_conns[i].conn_handle == conn_handle) {
+      return;
+    }
+  }
+  if (s_ancs_num_conns < ANCS_MAX_CONNS) {
+    s_ancs_conns[s_ancs_num_conns++] = (ANCSConnSlot){
+      .conn_handle = conn_handle,
+      .tried = false,
+    };
+  }
+}
+
+static void prv_conns_mark_tried(uint16_t conn_handle, bool tried) {
+  for (uint8_t i = 0U; i < s_ancs_num_conns; i++) {
+    if (s_ancs_conns[i].conn_handle == conn_handle) {
+      s_ancs_conns[i].tried = tried;
+      return;
+    }
+  }
+}
+
+static void prv_conns_remove(uint16_t conn_handle) {
+  for (uint8_t i = 0U; i < s_ancs_num_conns; i++) {
+    if (s_ancs_conns[i].conn_handle == conn_handle) {
+      for (uint8_t j = i; j + 1U < s_ancs_num_conns; j++) {
+        s_ancs_conns[j] = s_ancs_conns[j + 1U];
+      }
+      s_ancs_num_conns--;
+      return;
+    }
+  }
+}
+
+static bool prv_try_next_unprobed_conn(void) {
+  if (!s_ancs_client) {
+    return false;
+  }
+  for (uint8_t i = 0U; i < s_ancs_num_conns; i++) {
+    if (!s_ancs_conns[i].tried && s_ancs_conns[i].conn_handle != s_ancs_client->conn_handle) {
+      s_ancs_conns[i].tried = true;
+      pbl_bt_ancs_client_stop(&s_client);
+      s_ancs_client->conn_handle = s_ancs_conns[i].conn_handle;
+      s_ancs_client->discovery_failed = false;
+      prv_client_start();
+      return true;
+    }
+  }
+  return false;
+}
 
 // -----------------------------------------------------------------------------
 // State Machine
@@ -999,9 +1068,12 @@ static void prv_client_event_main_cb(void *data) {
           prv_invalidate_all_references();
         }
         if (event->status == 0) {
+          s_ancs_client->discovery_failed = false;
           prv_handle_service_discovered();
         } else {
           PBL_LOG_DBG("No ANCS (%d)", event->status);
+          s_ancs_client->discovery_failed = true;
+          prv_try_next_unprobed_conn();
         }
         break;
       case ClientEventSubscribed:
@@ -1143,19 +1215,24 @@ void ancs_handle_services_changed(void) {
   }
 }
 
-void ancs_create(uint16_t conn_handle) {
-  PBL_ASSERTN(s_ancs_client == nullptr);
-  s_ancs_client = (ANCSClient *)pbl_zalloc_check(sizeof(ANCSClient));
-  s_ancs_client->conn_handle = conn_handle;
-  pbl_wallclock_work_init(&s_ancs_client->is_alive_work, prv_is_ancs_alive_fn);
-  pbl_wallclock_work_init(&s_ancs_client->is_alive_response_work,
-                          prv_is_ancs_alive_response_timeout_fn);
-  pbl_wallclock_work_init(&s_ancs_client->op_timeout_work, prv_op_timeout_fn);
-  ancs_app_name_storage_init();
-  prv_client_start();
+void ancs_handle_services_changed_for(uint16_t conn_handle) {
+  if (!s_ancs_client) {
+    return;
+  }
+  if (s_ancs_client->conn_handle == conn_handle) {
+    ancs_handle_services_changed();
+    return;
+  }
+  if (!s_ancs_client->discovered && s_ancs_client->discovery_failed) {
+    prv_conns_mark_tried(conn_handle, true);
+    pbl_bt_ancs_client_stop(&s_client);
+    s_ancs_client->conn_handle = conn_handle;
+    s_ancs_client->discovery_failed = false;
+    prv_client_start();
+  }
 }
 
-void ancs_destroy(void) {
+static void prv_ancs_destroy_client_only(void) {
   if (!s_ancs_client) {
     return;
   }
@@ -1170,4 +1247,66 @@ void ancs_destroy(void) {
   pbl_free(s_ancs_client);
   s_ancs_client = nullptr;
   prv_put_ancs_disconnected_event();
+}
+
+void ancs_create(uint16_t conn_handle) {
+  prv_conns_add(conn_handle);
+  if (s_ancs_client != nullptr) {
+    if (s_ancs_client->conn_handle != conn_handle && !s_ancs_client->discovered &&
+        s_ancs_client->discovery_failed) {
+      prv_conns_mark_tried(conn_handle, true);
+      pbl_bt_ancs_client_stop(&s_client);
+      s_ancs_client->conn_handle = conn_handle;
+      s_ancs_client->discovery_failed = false;
+      prv_client_start();
+    }
+    return;
+  }
+  prv_conns_mark_tried(conn_handle, true);
+  s_ancs_client = (ANCSClient *)pbl_zalloc_check(sizeof(ANCSClient));
+  s_ancs_client->conn_handle = conn_handle;
+  pbl_wallclock_work_init(&s_ancs_client->is_alive_work, prv_is_ancs_alive_fn);
+  pbl_wallclock_work_init(&s_ancs_client->is_alive_response_work,
+                          prv_is_ancs_alive_response_timeout_fn);
+  pbl_wallclock_work_init(&s_ancs_client->op_timeout_work, prv_op_timeout_fn);
+  ancs_app_name_storage_init();
+  prv_client_start();
+}
+
+void ancs_destroy(void) {
+  s_ancs_num_conns = 0U;
+  prv_ancs_destroy_client_only();
+}
+
+void ancs_destroy_conn(uint16_t conn_handle) {
+  prv_conns_remove(conn_handle);
+  if (!s_ancs_client || s_ancs_client->conn_handle != conn_handle) {
+    return;
+  }
+  prv_ancs_destroy_client_only();
+  if (s_ancs_num_conns > 0U) {
+    s_ancs_conns[0].tried = false;
+    ancs_create(s_ancs_conns[0].conn_handle);
+  }
+}
+
+bool ancs_get_peer_addr(ble_addr_t *addr_out) {
+#if __has_include(<nimble/ble.h>)
+  struct ble_gap_conn_desc desc;
+
+  if (!s_ancs_client || !addr_out || ble_gap_conn_find(s_ancs_client->conn_handle, &desc) != 0) {
+    return false;
+  }
+  *addr_out = desc.peer_id_addr;
+  return true;
+#else
+  (void)addr_out;
+  return false;
+#endif
+}
+
+bool ancs_is_connected_to_peer(const ble_addr_t *addr) {
+  ble_addr_t peer_addr;
+
+  return addr && ancs_get_peer_addr(&peer_addr) && memcmp(&peer_addr, addr, sizeof(peer_addr)) == 0;
 }

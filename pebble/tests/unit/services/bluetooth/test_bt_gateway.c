@@ -103,8 +103,16 @@ void ancs_destroy(void) {
   prv_log("ancs_destroy");
 }
 
+void ancs_destroy_conn(uint16_t conn_handle) {
+  prv_log("ancs_destroy(%u)", conn_handle);
+}
+
 void ancs_handle_services_changed(void) {
   prv_log("ancs_changed");
+}
+
+void ancs_handle_services_changed_for(uint16_t conn_handle) {
+  prv_log("ancs_changed(%u)", conn_handle);
 }
 
 void ams_create(uint16_t conn_handle) {
@@ -115,8 +123,16 @@ void ams_destroy(void) {
   prv_log("ams_destroy");
 }
 
+void ams_destroy_conn(uint16_t conn_handle) {
+  prv_log("ams_destroy(%u)", conn_handle);
+}
+
 void ams_handle_services_changed(void) {
   prv_log("ams_changed");
+}
+
+void ams_handle_services_changed_for(uint16_t conn_handle) {
+  prv_log("ams_changed(%u)", conn_handle);
 }
 
 // Service Changed client
@@ -330,17 +346,17 @@ PBL_TEST(bt_gateway, two_gateways_connect_and_disconnect_independently) {
                          "pp_create pp_discover(7) sc_start(7) ancs_create(7) ams_create(7) "
                          "pp_create pp_discover(8) sc_start(8) ancs_create(8) ams_create(8)");
 
-  // Service Changed on the second phone only rediscovers that phone's PPoGATT.
+  // Service Changed on the second phone only rediscovers that phone.
   s_log[0] = '\0';
   s_sc_cb(s_sc_clients[1], 0x0001, 0xffff);
   prv_drain();
-  pbl_test_assert_str_eq(s_log, "pp_changed(8) ancs_changed ams_changed");
+  pbl_test_assert_str_eq(s_log, "pp_changed(8) ancs_changed(8) ams_changed(8)");
 
-  // Disconnecting phone 1 only tears down phone 1's PPoGATT client.
+  // Disconnecting phone 1 only tears down phone 1's clients.
   s_log[0] = '\0';
   bt_gateway_disconnected_conn(7);
   prv_drain();
-  pbl_test_assert_str_eq(s_log, "sc_stop pp_disconnect(7)");
+  pbl_test_assert_str_eq(s_log, "sc_stop pp_disconnect(7) ams_destroy(7) ancs_destroy(7)");
 
   // Disconnecting the last remaining phone performs full teardown.
   s_log[0] = '\0';
