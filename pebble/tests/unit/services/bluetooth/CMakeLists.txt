@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 pebble_unit_test(test_bonding
+  MODULES settings
   SOURCES
     pebble/apps/common/services/bluetooth/bonding.c
     subsys/bluetooth/prf_store/legacy.c
-    tests/unit/support/fakes/fake_spi_flash.c
+    tests/unit/support/fakes/fake_rtc.c
+    pebble/tests/unit/support/fakes/fake_tz_storage.c
     tests/unit/support/stubs/stubs_nimble_port.c
   INCLUDES
     subsys/bluetooth/prf_store
@@ -20,10 +22,12 @@ pebble_unit_test(test_bonding
 # The same, over the other layout of the PRF store.
 pebble_unit_test(test_bonding_records
   SOURCE test_bonding.c
+  MODULES settings
   SOURCES
     pebble/apps/common/services/bluetooth/bonding.c
     subsys/bluetooth/prf_store/records.c
-    tests/unit/support/fakes/fake_spi_flash.c
+    tests/unit/support/fakes/fake_rtc.c
+    pebble/tests/unit/support/fakes/fake_tz_storage.c
     tests/unit/support/stubs/stubs_nimble_port.c
   INCLUDES
     subsys/bluetooth/prf_store

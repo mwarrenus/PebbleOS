@@ -6,10 +6,12 @@
 
 #include <pbl/bluetooth/bond.h>
 #include <pbl/bluetooth/gap.h>
+#include <pbl/bluetooth/max_phones.h>
 #include <pbl/bluetooth/prf_store.h>
 #include <pbl/drivers/rng.h>
 #include <pbl/util/size.h>
 
+#include <fake_pfs.h>
 #include <fake_spi_flash.h>
 #include <pbl_test.h>
 #include <pebble/services/bluetooth/bluetooth_ctl.h>
@@ -22,6 +24,11 @@ PBL_ITERABLE_SECTION_DECLARE(const struct pbl_bt_bond_listener, bt_bond);
 
 static struct pbl_bt_bond_keys s_bonds[MAX_BONDS];
 static size_t s_num_bonds;
+static uint8_t s_max_phones = 1;
+
+uint8_t pbl_bt_get_max_phones(void) {
+  return s_max_phones;
+}
 
 static int prv_find(const ble_addr_t *addr) {
   for (size_t i = 0; i < s_num_bonds; i++) {
@@ -78,12 +85,20 @@ int pbl_bt_bond_set_keys(const struct pbl_bt_bond_keys *keys) {
 
 int pbl_bt_unpair(const ble_addr_t *addr) {
   const int idx = prv_find(addr);
+  const ble_addr_t deleted = *addr;
 
   if (idx < 0) {
     return idx;
   }
 
   s_bonds[idx] = s_bonds[--s_num_bonds];
+
+  /* What the stack does: the listeners are told of the deletion. */
+  PBL_ITERABLE_SECTION_FOREACH(const struct pbl_bt_bond_listener, bt_bond, listener) {
+    if (listener->deleted != nullptr) {
+      listener->deleted(&deleted);
+    }
+  }
 
   return 0;
 }
@@ -163,8 +178,10 @@ static void prv_add(const struct pbl_bt_bond_keys *keys) {
 
 PBL_TEST_SETUP(bonding) {
   fake_spi_flash_init(0, 0x1000000);
+  fake_pfs_mount();
   pbl_bt_prf_store_init();
   s_num_bonds = 0;
+  s_max_phones = 1;
 }
 
 PBL_TEST(bonding, init_without_bonds) {
@@ -261,4 +278,69 @@ PBL_TEST(bonding, init_keeps_the_bonds_when_the_prf_store_cannot_be_read) {
   bt_bonding_init();
   pbl_test_assert_eq(s_num_bonds, 1);
   pbl_test_assert_eq(pbl_bt_bond_get(&prf.peer.peer_addr, nullptr), 0);
+}
+
+PBL_TEST(bonding, two_bonds_keep_their_names_and_indices) {
+  const struct pbl_bt_bond_keys first = prv_keys(1);
+  const struct pbl_bt_bond_keys second = prv_keys(2);
+  const struct pbl_bt_bond_keys third = prv_keys(3);
+  char name[PBL_BT_DEVICE_NAME_BUFFER_SIZE];
+
+  s_max_phones = 2;
+  prv_add(&first);
+  prv_add(&second);
+  pbl_test_assert_eq(s_num_bonds, 2);
+
+  pbl_test_assert_eq(bt_bonding_get_pairing_index(&first.peer.peer_addr), 0);
+  pbl_test_assert_eq(bt_bonding_get_pairing_index(&second.peer.peer_addr), 1);
+  pbl_test_assert_eq(bt_bonding_get_pairing_index(&third.peer.peer_addr), -1);
+  pbl_test_assert_str_eq(bt_bonding_get_connection_marker_prefix(&first.peer.peer_addr), "(1) ");
+  pbl_test_assert_str_eq(bt_bonding_get_connection_marker_prefix(&second.peer.peer_addr), "(2) ");
+  pbl_test_assert_str_eq(bt_bonding_get_connection_marker_prefix(&third.peer.peer_addr), "");
+
+  bt_bonding_set_peer_name(&first.peer.peer_addr, "First");
+  bt_bonding_set_peer_name(&second.peer.peer_addr, "Second");
+
+  pbl_test_assert(bt_bonding_get_peer_name(&first.peer.peer_addr, name));
+  pbl_test_assert_str_eq(name, "First");
+  pbl_test_assert(bt_bonding_get_peer_name(&second.peer.peer_addr, name));
+  pbl_test_assert_str_eq(name, "Second");
+
+  // Renaming one leaves the other.
+  bt_bonding_set_peer_name(&second.peer.peer_addr, "Renamed");
+  pbl_test_assert(bt_bonding_get_peer_name(&first.peer.peer_addr, name));
+  pbl_test_assert_str_eq(name, "First");
+  pbl_test_assert(bt_bonding_get_peer_name(&second.peer.peer_addr, name));
+  pbl_test_assert_str_eq(name, "Renamed");
+
+  // Deleting a bond deletes its name, and only its name.
+  pbl_test_assert_eq(pbl_bt_unpair(&second.peer.peer_addr), 0);
+  pbl_test_assert(!bt_bonding_get_peer_name(&second.peer.peer_addr, name));
+  pbl_test_assert(bt_bonding_get_peer_name(&first.peer.peer_addr, name));
+  pbl_test_assert_str_eq(name, "First");
+
+  // Adding up to two keeps both; a third prunes the excess.
+  prv_add(&second);
+  prv_add(&third);
+  pbl_test_assert_eq(s_num_bonds, 2);
+  pbl_test_assert_eq(pbl_bt_bond_get(&third.peer.peer_addr, nullptr), 0);
+}
+
+PBL_TEST(bonding, peer_name_of_the_prf_store_is_kept) {
+  const struct pbl_bt_bond_keys first = prv_keys(1);
+  char name[PBL_BT_DEVICE_NAME_BUFFER_SIZE];
+
+  // A name stored before each bond had its own: only the PRF store has it.
+  pbl_bt_bond_set_keys(&first);
+  pbl_bt_prf_store_set_pairing(&first.peer, &first.our, "Legacy");
+
+  pbl_test_assert(bt_bonding_get_peer_name(&first.peer.peer_addr, name));
+  pbl_test_assert_str_eq(name, "Legacy");
+
+  // Storing a new name updates the PRF store too, for the recovery firmware.
+  bt_bonding_set_peer_name(&first.peer.peer_addr, "New");
+  pbl_test_assert(bt_bonding_get_peer_name(&first.peer.peer_addr, name));
+  pbl_test_assert_str_eq(name, "New");
+  pbl_test_assert_eq(pbl_bt_prf_store_get_pairing(nullptr, nullptr, name), 0);
+  pbl_test_assert_str_eq(name, "New");
 }
