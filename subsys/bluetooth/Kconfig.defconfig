@@ -49,18 +49,23 @@ endchoice
 config NIMBLE_BLE_SVC_DIS_DEFAULT_READ_PERM
     default 0
 
-# On some cases (e.g. iOS while subscribing to discovered services) the memory
-# pool used for concurrent GATT procedures runs out of slots. This doubles the
-# NimBLE default.
-config NIMBLE_BLE_GATT_MAX_PROCS
-    default 8
-
-# The firmware keeps one bonding: room for a second lets a new phone pair
-# before the old bonding goes. Each bonding has a few subscriptions.
-config NIMBLE_BLE_STORE_MAX_BONDS
+# Two phones may be connected at once when max_phones allows it.
+config NIMBLE_BLE_MAX_CONNECTIONS
     default 2
 
+# On some cases (e.g. iOS while subscribing to discovered services) the memory
+# pool used for concurrent GATT procedures runs out of slots, especially with
+# two phones connected concurrently.
+config NIMBLE_BLE_GATT_MAX_PROCS
+    default 12
+
+# The firmware keeps up to max_phones bondings (up to 2): room for a third lets
+# a new phone pair before the oldest bonding is pruned. Each bonding has a few
+# subscriptions.
+config NIMBLE_BLE_STORE_MAX_BONDS
+    default 3
+
 config NIMBLE_BLE_STORE_MAX_CCCDS
-    default 16
+    default 24
 
 endif # BT
