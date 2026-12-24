@@ -15,6 +15,7 @@ TITLE, BODY, SENDER, APP_NAME = 1, 3, 12, 30
 TYPE_NOTIFICATION = 1
 LAYOUT_NOTIFICATION = 4
 FLAG_VISIBLE = 1 << 0
+FLAG_PHONE_IDX = 1 << 7
 ACTION_DISMISS = 0x04
 
 # A day of messages: repeated senders and "Conversation: Sender" titles
@@ -25,24 +26,27 @@ MESSAGES = [
         "sender": "Anna",
         "body": "Are we still on for lunch?",
         "age": 26 * 60,
+        "phone": 1,
     },
-    {"app": "WhatsApp", "sender": "Bob", "body": "Sent the slides", "age": 3 * 60},
-    {"app": "WhatsApp", "sender": "Anna", "body": "Running 10 min late", "age": 40},
-    {"app": "Telegram", "title": "PG | Elite: Aloha", "body": "Hi team", "age": 30},
-    {"app": "WhatsApp", "sender": "Bob", "body": "Check the build please", "age": 20},
+    {"app": "WhatsApp", "sender": "Bob", "body": "Sent the slides", "age": 3 * 60, "phone": 1},
+    {"app": "WhatsApp", "sender": "Anna", "body": "Running 10 min late", "age": 40, "phone": 1},
+    {"app": "Telegram", "title": "PG | Elite: Aloha", "body": "Hi team", "age": 30, "phone": 2},
+    {"app": "WhatsApp", "sender": "Bob", "body": "Check the build please", "age": 20, "phone": 1},
     {
         "app": "Android System",
         "title": "Battery low",
         "body": "15% remaining",
         "age": 10,
+        "phone": 1,
     },
     {
         "app": "Telegram",
         "title": "PG | Elite: Yevhen",
         "body": "Standup moved",
         "age": 5,
+        "phone": 2,
     },
-    {"app": "WhatsApp", "sender": "Anna", "body": "Ok see you there", "age": 1},
+    {"app": "WhatsApp", "sender": "Anna", "body": "Ok see you there", "age": 1, "phone": 1},
 ]
 
 
@@ -51,7 +55,7 @@ def _attribute(attr_id, text):
     return struct.pack("<BH", attr_id, len(data)) + data
 
 
-def notification(notification_id, timestamp, message):
+def notification(notification_id, timestamp, message, phone=1):
     """A serialized notification (SerializedTimelineItemHeader, attributes,
     a Dismiss action), from the Android notifications data source."""
     sender = message.get("sender")
@@ -64,6 +68,7 @@ def notification(notification_id, timestamp, message):
         attributes.insert(0, _attribute(SENDER, sender))
     dismiss = struct.pack("<BBB", 0, ACTION_DISMISS, 1) + _attribute(TITLE, "Dismiss")
     payload = b"".join(attributes) + dismiss
+    flags = FLAG_VISIBLE | (FLAG_PHONE_IDX if phone == 2 else 0)
     header = struct.pack(
         "<16s16sIHBBBBHBB",
         notification_id.bytes,
@@ -71,7 +76,7 @@ def notification(notification_id, timestamp, message):
         timestamp,
         0,
         TYPE_NOTIFICATION,
-        FLAG_VISIBLE,
+        flags,
         0,
         LAYOUT_NOTIFICATION,
         len(payload),
@@ -97,6 +102,13 @@ class Notifications(Feed):
         parser.add_argument("--title", help="The title (default: the sender)")
         parser.add_argument(
             "--app", default="WhatsApp", help="The sending app (default: WhatsApp)"
+        )
+        parser.add_argument(
+            "--phone",
+            type=int,
+            choices=[1, 2],
+            default=None,
+            help="The phone sending the notification (1 or 2, default: 1)",
         )
         parser.add_argument(
             "--age",
@@ -125,6 +137,7 @@ class Notifications(Feed):
                     "title": args.title,
                     "body": args.body,
                     "age": args.age,
+                    "phone": args.phone if args.phone is not None else 1,
                 }
             ]
         else:
@@ -133,10 +146,11 @@ class Notifications(Feed):
         now = int(time.time())
         for message in messages:
             notification_id = uuid.uuid4()
+            phone = args.phone if args.phone is not None else message.get("phone", 1)
             watch.blobdb_insert(
                 BlobDb.NOTIFS,
                 notification_id,
-                notification(notification_id, now - message["age"] * 60, message),
+                notification(notification_id, now - message["age"] * 60, message, phone=phone),
             )
         count = len(messages)
         inf(f"pushed {count} notification{'s' if count != 1 else ''}")
