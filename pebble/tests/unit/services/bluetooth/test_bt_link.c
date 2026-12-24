@@ -8,6 +8,7 @@
 #include <pbl/bluetooth/bond.h>
 #include <pbl/bluetooth/clients/gap.h>
 #include <pbl/bluetooth/gap.h>
+#include <pbl/bluetooth/max_phones.h>
 
 #include <fake_sys_work.h>
 #include <host/ble_gap.h>
@@ -28,10 +29,18 @@ static const ble_addr_t s_other = {.type = BLE_ADDR_PUBLIC, .val = {9, 9, 9, 9, 
 static struct ble_gap_event_listener *s_listener;
 static bool s_conn_present;
 static struct ble_gap_conn_desc s_desc;
+static bool s_other_conn_present;
+static struct ble_gap_conn_desc s_other_desc;
 static bool s_bonded;
+static bool s_other_bonded;
+static uint8_t s_max_phones = 2;
 static uint16_t s_terminated_handle;
 static uint8_t s_terminate_reason;
 static int s_terminate_count;
+
+uint8_t pbl_bt_get_max_phones(void) {
+  return s_max_phones;
+}
 
 int ble_gap_event_listener_register(struct ble_gap_event_listener *listener, ble_gap_event_fn *fn,
                                     void *arg) {
@@ -45,11 +54,15 @@ int ble_gap_event_listener_register(struct ble_gap_event_listener *listener, ble
 }
 
 int ble_gap_conn_find(uint16_t handle, struct ble_gap_conn_desc *out_desc) {
-  if (!s_conn_present || handle != s_desc.conn_handle) {
-    return BLE_HS_ENOTCONN;
+  if (s_conn_present && handle == s_desc.conn_handle) {
+    *out_desc = s_desc;
+    return 0;
   }
-  *out_desc = s_desc;
-  return 0;
+  if (s_other_conn_present && handle == s_other_desc.conn_handle) {
+    *out_desc = s_other_desc;
+    return 0;
+  }
+  return BLE_HS_ENOTCONN;
 }
 
 int ble_gap_terminate(uint16_t conn_handle, uint8_t hci_reason) {
@@ -60,7 +73,11 @@ int ble_gap_terminate(uint16_t conn_handle, uint8_t hci_reason) {
 }
 
 int pbl_bt_bond_get(const ble_addr_t *addr, struct pbl_bt_bond_info *info) {
-  return (s_bonded && ble_addr_cmp(addr, &s_phone) == 0) ? 0 : -ENOENT;
+  if ((s_bonded && ble_addr_cmp(addr, &s_phone) == 0) ||
+      (s_other_bonded && ble_addr_cmp(addr, &s_other) == 0)) {
+    return 0;
+  }
+  return -ENOENT;
 }
 
 static pbl_bt_gapc_name_cb_t s_name_cb;
@@ -97,11 +114,33 @@ static void prv_connect(void) {
   prv_connect_status(0, 15, 0);
 }
 
+static void prv_connect_other(void) {
+  s_other_conn_present = true;
+  s_other_desc = (struct ble_gap_conn_desc){
+    .conn_handle = HANDLE + 1,
+    .peer_id_addr = s_other,
+    .conn_itvl = BLE_GAP_CONN_ITVL_MS(15),
+    .supervision_timeout = 600,
+  };
+  prv_send(&(struct ble_gap_event){
+    .type = BLE_GAP_EVENT_CONNECT,
+    .connect = {.status = 0, .conn_handle = HANDLE + 1},
+  });
+}
+
 static void prv_encrypt(int status) {
   s_desc.sec_state.encrypted = status == 0;
   prv_send(&(struct ble_gap_event){
     .type = BLE_GAP_EVENT_ENC_CHANGE,
     .enc_change = {.status = status, .conn_handle = HANDLE},
+  });
+}
+
+static void prv_encrypt_other(int status) {
+  s_other_desc.sec_state.encrypted = status == 0;
+  prv_send(&(struct ble_gap_event){
+    .type = BLE_GAP_EVENT_ENC_CHANGE,
+    .enc_change = {.status = status, .conn_handle = HANDLE + 1},
   });
 }
 
@@ -114,6 +153,9 @@ static void prv_disconnect(uint16_t handle, int reason) {
   event.disconnect.conn.conn_handle = handle;
   if (handle == s_desc.conn_handle) {
     s_conn_present = false;
+  }
+  if (handle == s_other_desc.conn_handle) {
+    s_other_conn_present = false;
   }
   prv_send(&event);
 }
@@ -135,6 +177,8 @@ static void prv_update(int status, uint16_t itvl_ms, uint16_t latency) {
 static int s_gateway_connected;
 static uint16_t s_gateway_handle;
 static int s_gateway_disconnected;
+static int s_gateway_disconnected_conn;
+static uint16_t s_gateway_disconnected_handle;
 
 void bt_gateway_connected(uint16_t conn_handle) {
   s_gateway_connected++;
@@ -145,12 +189,19 @@ void bt_gateway_disconnected(void) {
   s_gateway_disconnected++;
 }
 
+void bt_gateway_disconnected_conn(uint16_t conn_handle) {
+  s_gateway_disconnected_conn++;
+  s_gateway_disconnected_handle = conn_handle;
+}
+
 static char s_saved_name[64];
+static ble_addr_t s_saved_name_addr;
 static int s_saved_name_count;
 
 void bt_bonding_set_peer_name(const ble_addr_t *addr, const char *name) {
-  pbl_test_assert_eq(ble_addr_cmp(addr, &s_phone), 0);
+  s_saved_name_addr = *addr;
   strncpy(s_saved_name, name, sizeof(s_saved_name) - 1);
+  s_saved_name[sizeof(s_saved_name) - 1] = '\0';
   s_saved_name_count++;
 }
 
@@ -193,13 +244,20 @@ void sys_pbl_analytics_add(enum pbl_analytics_key key, int32_t amount) {
 PBL_TEST_SETUP(bt_link) {
   s_conn_present = false;
   s_desc = (struct ble_gap_conn_desc){.conn_handle = BLE_HS_CONN_HANDLE_NONE};
+  s_other_conn_present = false;
+  s_other_desc = (struct ble_gap_conn_desc){.conn_handle = BLE_HS_CONN_HANDLE_NONE};
   s_bonded = true;
+  s_other_bonded = true;
+  s_max_phones = 2;
   s_terminate_count = 0;
   s_name_cb = nullptr;
   s_name_reads = 0;
   s_gateway_connected = 0;
   s_gateway_disconnected = 0;
+  s_gateway_disconnected_conn = 0;
+  s_gateway_disconnected_handle = BLE_HS_CONN_HANDLE_NONE;
   memset(s_saved_name, 0, sizeof(s_saved_name));
+  memset(&s_saved_name_addr, 0, sizeof(s_saved_name_addr));
   s_saved_name_count = 0;
   s_connected_events = 0;
   s_disconnected_events = 0;
@@ -421,9 +479,12 @@ PBL_TEST(bt_link, peer_name) {
   pbl_test_assert_str_eq(s_saved_name, "Phone");
   pbl_test_assert_eq(s_name_events, 1);
 
-  // The same name again changes nothing.
+  // The same name again still schedules storage so flash and subscribers stay synced.
   s_name_cb(HANDLE, "Phone");
-  pbl_test_assert_eq(fake_sys_work_count_callbacks(), 0);
+  pbl_test_assert_eq(fake_sys_work_count_callbacks(), 1);
+  fake_sys_work_callbacks_invoke_pending();
+  pbl_test_assert_eq(s_saved_name_count, 2);
+  pbl_test_assert_eq(s_name_events, 2);
 
   // Forgotten on disconnecting.
   prv_disconnect(HANDLE, BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM));
@@ -508,4 +569,80 @@ PBL_TEST(bt_link, deleting_another_bond_keeps_the_gateway) {
   bt_link_handle_bond_deleted();
   pbl_test_assert_eq(s_gateway_disconnected, 0);
   pbl_test_assert_eq(s_terminate_count, 0);
+}
+
+PBL_TEST(bt_link, two_links_both_become_gateways) {
+  prv_connect();
+  prv_encrypt(0);
+  pbl_test_assert_eq(s_gateway_connected, 1);
+  pbl_test_assert_eq(s_gateway_handle, HANDLE);
+
+  prv_connect_other();
+  prv_encrypt_other(0);
+  pbl_test_assert_eq(bt_link_num_connections(), 2);
+  pbl_test_assert(bt_link_is_connected_to(&s_phone));
+  pbl_test_assert(bt_link_is_connected_to(&s_other));
+  pbl_test_assert_eq(s_gateway_connected, 2);
+  pbl_test_assert_eq(s_gateway_handle, HANDLE + 1);
+
+  // Disconnecting the first phone tears down only its gateway; the second stays active.
+  prv_disconnect(HANDLE, BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM));
+  pbl_test_assert_eq(bt_link_num_connections(), 1);
+  pbl_test_assert_eq(s_gateway_disconnected_conn, 1);
+  pbl_test_assert_eq(s_gateway_disconnected_handle, HANDLE);
+  pbl_test_assert_eq(s_gateway_disconnected, 0);
+  pbl_test_assert(bt_link_is_connected());
+
+  // Disconnecting the last phone performs full gateway teardown.
+  prv_disconnect(HANDLE + 1, BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM));
+  pbl_test_assert_eq(bt_link_num_connections(), 0);
+  pbl_test_assert_eq(s_gateway_disconnected, 1);
+  pbl_test_assert(!bt_link_is_connected());
+}
+
+PBL_TEST(bt_link, enforce_max_connections_disconnects_secondary) {
+  prv_connect();
+  prv_connect_other();
+  pbl_test_assert_eq(bt_link_num_connections(), 2);
+
+  s_max_phones = 1;
+  bt_link_enforce_max_connections();
+  pbl_test_assert_eq(s_terminate_count, 1);
+  pbl_test_assert_eq(s_terminated_handle, HANDLE + 1);
+}
+
+PBL_TEST(bt_link, peer_names_of_two_links) {
+  char name[PBL_BT_DEVICE_NAME_BUFFER_SIZE];
+
+  prv_connect();
+  prv_connect_other();
+  pbl_test_assert_eq(bt_link_num_connections(), 2);
+
+  // The name of each connected peer is read.
+  bt_link_read_peer_name();
+  pbl_test_assert_eq(s_name_reads, 2);
+
+  s_name_cb(HANDLE, "Phone");
+  s_name_cb(HANDLE + 1, "Other");
+
+  bt_link_copy_peer_name(name, sizeof(name));
+  pbl_test_assert_str_eq(name, "Phone");
+  bt_link_copy_peer_name_for(&s_phone, name, sizeof(name));
+  pbl_test_assert_str_eq(name, "Phone");
+  bt_link_copy_peer_name_for(&s_other, name, sizeof(name));
+  pbl_test_assert_str_eq(name, "Other");
+
+  // Each name is saved with its own bond.
+  fake_sys_work_callbacks_invoke_pending();
+  pbl_test_assert_eq(s_saved_name_count, 2);
+  pbl_test_assert_eq(ble_addr_cmp(&s_saved_name_addr, &s_other), 0);
+  pbl_test_assert_str_eq(s_saved_name, "Other");
+  pbl_test_assert_eq(s_name_events, 2);
+
+  // Disconnecting one forgets only its name.
+  prv_disconnect(HANDLE + 1, BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM));
+  bt_link_copy_peer_name_for(&s_other, name, sizeof(name));
+  pbl_test_assert_str_eq(name, "");
+  bt_link_copy_peer_name_for(&s_phone, name, sizeof(name));
+  pbl_test_assert_str_eq(name, "Phone");
 }

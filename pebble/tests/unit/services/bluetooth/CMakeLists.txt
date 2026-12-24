@@ -100,6 +100,7 @@ pebble_unit_test(test_bt_gateway
     third_party/nimble/mynewt-nimble/porting/nimble/include
   DEFINES
     CONFIG_NIMBLE_LOG_LEVEL=0
+    CONFIG_NIMBLE_BLE_MAX_CONNECTIONS=2
     CONFIG_PP_TRANSPORT_GATT=1
     CONFIG_BT_ANCS_CLIENT=1
     CONFIG_BT_AMS_CLIENT=1
@@ -170,6 +171,7 @@ pebble_unit_test(test_bt_link
     third_party/nimble/mynewt-nimble/porting/nimble/include
   DEFINES
     CONFIG_NIMBLE_LOG_LEVEL=0
+    CONFIG_NIMBLE_BLE_MAX_CONNECTIONS=2
     CONFIG_BT_RESPONSE_TIME_MIN_INTERVAL_MS=15
     CONFIG_BT_RESPONSE_TIME_MAX_INTERVAL_MIN_MS=45
     CONFIG_BT_RESPONSE_TIME_MAX_INTERVAL_MAX_MS=60

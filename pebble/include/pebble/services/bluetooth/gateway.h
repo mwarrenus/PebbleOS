@@ -24,8 +24,16 @@ void bt_gateway_init(void);
  */
 void bt_gateway_connected(uint16_t conn_handle);
 
-/** @brief The gateway is lost: stop the clients. Callable from any thread. */
+/** @brief All gateways are lost: stop every client. Callable from any thread. */
 void bt_gateway_disconnected(void);
+
+/**
+ * @brief One gateway connection is lost: stop the clients on that connection. Callable from any
+ * thread.
+ *
+ * @param conn_handle The connection that disconnected.
+ */
+void bt_gateway_disconnected_conn(uint16_t conn_handle);
 
 /**
  * @brief Make the clients look for the services of the gateway again, as when it indicates that

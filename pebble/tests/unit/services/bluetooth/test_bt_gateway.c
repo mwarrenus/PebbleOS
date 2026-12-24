@@ -78,12 +78,20 @@ void pbl_pp_gatt_destroy(void) {
   prv_log("pp_destroy");
 }
 
+void pbl_pp_gatt_disconnect(uint16_t conn_handle) {
+  prv_log("pp_disconnect(%u)", conn_handle);
+}
+
 void pbl_pp_gatt_discover(uint16_t conn_handle) {
   prv_log("pp_discover(%u)", conn_handle);
 }
 
 void pbl_pp_gatt_handle_services_changed(void) {
   prv_log("pp_changed");
+}
+
+void pbl_pp_gatt_handle_services_changed_for(uint16_t conn_handle) {
+  prv_log("pp_changed(%u)", conn_handle);
 }
 
 // ANCS and AMS
@@ -112,6 +120,8 @@ void ams_handle_services_changed(void) {
 }
 
 // Service Changed client
+static struct pbl_bt_service_changed_client *s_sc_clients[4];
+static int s_sc_client_count;
 static struct pbl_bt_service_changed_client *s_sc_client;
 static pbl_bt_service_changed_cb_t s_sc_cb;
 static int s_sc_ret;
@@ -120,12 +130,22 @@ int pbl_bt_service_changed_client_start(struct pbl_bt_service_changed_client *cl
                                         uint16_t conn_handle, pbl_bt_service_changed_cb_t cb) {
   prv_log("sc_start(%u)", conn_handle);
   s_sc_client = client;
+  if (s_sc_client_count < 4) {
+    s_sc_clients[s_sc_client_count++] = client;
+  }
   s_sc_cb = cb;
   return s_sc_ret;
 }
 
 void pbl_bt_service_changed_client_stop(struct pbl_bt_service_changed_client *client) {
-  pbl_test_assert_ptr_eq(client, s_sc_client);
+  bool found = false;
+  for (int i = 0; i < s_sc_client_count; i++) {
+    if (s_sc_clients[i] == client) {
+      found = true;
+      break;
+    }
+  }
+  pbl_test_assert(found);
   prv_log("sc_stop");
 }
 
@@ -176,6 +196,7 @@ const char *mfg_get_serial_number(void) {
 PBL_TEST_SETUP(bt_gateway) {
   s_log[0] = '\0';
   s_callback_count = 0;
+  s_sc_client_count = 0;
   s_pp_config = (struct pbl_pp_gatt_config){};
   s_sc_ret = 0;
   s_resp_count = 0;
@@ -298,4 +319,32 @@ PBL_TEST(bt_gateway, no_rediscovery_for_a_gateway_that_is_gone) {
   // The new gateway discovers its services anyway.
   pbl_test_assert_str_eq(s_log,
                          "pp_create pp_discover(8) sc_start(8) ancs_create(8) ams_create(8)");
+}
+
+PBL_TEST(bt_gateway, two_gateways_connect_and_disconnect_independently) {
+  bt_gateway_connected(7);
+  bt_gateway_connected(8);
+  prv_drain();
+
+  pbl_test_assert_str_eq(s_log,
+                         "pp_create pp_discover(7) sc_start(7) ancs_create(7) ams_create(7) "
+                         "pp_create pp_discover(8) sc_start(8) ancs_create(8) ams_create(8)");
+
+  // Service Changed on the second phone only rediscovers that phone's PPoGATT.
+  s_log[0] = '\0';
+  s_sc_cb(s_sc_clients[1], 0x0001, 0xffff);
+  prv_drain();
+  pbl_test_assert_str_eq(s_log, "pp_changed(8) ancs_changed ams_changed");
+
+  // Disconnecting phone 1 only tears down phone 1's PPoGATT client.
+  s_log[0] = '\0';
+  bt_gateway_disconnected_conn(7);
+  prv_drain();
+  pbl_test_assert_str_eq(s_log, "sc_stop pp_disconnect(7)");
+
+  // Disconnecting the last remaining phone performs full teardown.
+  s_log[0] = '\0';
+  bt_gateway_disconnected_conn(8);
+  prv_drain();
+  pbl_test_assert_str_eq(s_log, "sc_stop pp_destroy ams_destroy ancs_destroy");
 }
