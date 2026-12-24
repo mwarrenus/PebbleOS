@@ -11,6 +11,7 @@
 
 #include <pbl/bluetooth/bond.h>
 #include <pbl/bluetooth/gap.h>
+#include <pbl/bluetooth/max_phones.h>
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/logging/logging.h>
@@ -23,9 +24,11 @@
 #include <pebble/applib/graphics/fonts.h>
 #include <pebble/applib/graphics/graphics.h>
 #include <pebble/applib/graphics/gtypes.h>
+#include <pebble/applib/graphics/text.h>
 #include <pebble/applib/ui/status_bar_layer.h>
 #include <pebble/apps/system/settings/menu.h>
 #include <pebble/graphics/fonts/fonts.h>
+#include <pebble/services/bluetooth/advertising.h>
 #include <pebble/services/bluetooth/bluetooth_ctl.h>
 #include <pebble/services/bluetooth/bonding.h>
 #include <pebble/services/bluetooth/link.h>
@@ -75,6 +78,8 @@ typedef struct SettingsBluetoothData {
 
   char header_buffer[HEADER_BUFFER_SIZE];
   ToggleState toggle_state;
+  bool did_enable_pairability;
+  uint8_t max_phones;
 
   struct pbl_wire_subscriber bt_state_subscriber;
   struct pbl_wire_subscriber bt_connection_subscriber;
@@ -101,9 +106,11 @@ static int remote_comparator(void *remote_data, void *other_data) {
   StoredRemote *other = other_data;
   if (is_remote_connected(remote) != is_remote_connected(other)) {
     return is_remote_connected(remote) ? -1 : 1;
-  } else {
-    return strncmp(remote->name, other->name, sizeof(remote->name));
   }
+  if (remote->ble.phone_idx != other->ble.phone_idx) {
+    return (remote->ble.phone_idx < other->ble.phone_idx) ? -1 : 1;
+  }
+  return strncmp(remote->name, other->name, sizeof(remote->name));
 }
 
 static void add_remote(SettingsBluetoothData *data, StoredRemote *remote) {
@@ -132,10 +139,16 @@ static void prv_add_ble_remote(const struct pbl_bt_bond_info *info, void *contex
 
   StoredRemote *remote = stored_remote_create();
   remote->ble.identity = info->addr;
-  prv_copy_device_name_with_fallback(remote,
-                                     bt_bonding_get_peer_name(&info->addr, name) ? name : nullptr);
+  remote->ble.phone_idx = (int)list_count(data->remote_list_head);
+  const bool has_stored_name = bt_bonding_get_peer_name(&info->addr, name);
+  prv_copy_device_name_with_fallback(remote, has_stored_name ? name : nullptr);
 
   remote->ble.connected = bt_link_is_connected_to(&info->addr);
+  if (remote->ble.connected && (!has_stored_name || name[0] == '\0')) {
+    // Fall back to the live connection's device name if it is not stored yet.
+    bt_link_copy_peer_name_for(&info->addr, name, sizeof(name));
+    prv_copy_device_name_with_fallback(remote, name);
+  }
 
   add_remote(data, remote);
 }
@@ -153,6 +166,7 @@ static void prv_clear_remote_list(SettingsBluetoothData *data) {
 }
 
 static void prv_reload_remote_list(SettingsBluetoothData *data) {
+  data->max_phones = pbl_bt_get_max_phones();
   prv_clear_remote_list(data);
   prv_add_ble_remotes(data);
 }
@@ -178,10 +192,31 @@ void settings_bluetooth_update_remotes(SettingsBluetoothData *data) {
 
 //////////
 
+static SettingsBluetoothData *s_bluetooth_data;
+
+static void prv_update_pairability(SettingsBluetoothData *data) {
+  if (!data) {
+    return;
+  }
+  const unsigned int num_remotes = list_count(data->remote_list_head);
+  const uint8_t max_phones = data->max_phones;
+
+  if (num_remotes < max_phones && !data->did_enable_pairability) {
+    bt_pairability_use();
+    data->did_enable_pairability = true;
+    PBL_LOG_INFO("Enabled advertising - fewer than max_phones paired");
+  } else if (num_remotes >= max_phones && data->did_enable_pairability) {
+    bt_pairability_release();
+    data->did_enable_pairability = false;
+    PBL_LOG_INFO("Disabled advertising - max_phones paired");
+  }
+}
+
 static void prv_remotes_changed(void *data, void *context) {
   SettingsBluetoothData *settings_data = context;
 
   settings_bluetooth_update_remotes_private(settings_data);
+  prv_update_pairability(settings_data);
   settings_menu_reload_data(SettingsMenuItemBluetooth);
 }
 
@@ -218,7 +253,7 @@ static void prv_bt_state_changed(void *data, void *context) {
 #if PBL_RECT
 static void prv_draw_stored_remote_item_rect(GContext *ctx, const Layer *cell_layer,
                                              const char *remote_name, const char *connected_string,
-                                             const char *le_string) {
+                                             const char *le_string, int phone_idx) {
   if (le_string) {
     GRect box = cell_layer->bounds;
     box.size.w -= 5;
@@ -229,15 +264,105 @@ static void prv_draw_stored_remote_item_rect(GContext *ctx, const Layer *cell_la
                        GTextOverflowModeFill, GTextAlignmentRight, nullptr);
   }
 
-  menu_cell_basic_draw(ctx, cell_layer, remote_name, connected_string, nullptr);
+  const bool has_indicator = (phone_idx >= 0 && connected_string && connected_string[0] != '\0');
+  menu_cell_basic_draw(ctx, cell_layer, remote_name, has_indicator ? "" : connected_string,
+                       nullptr);
+
+  if (has_indicator) {
+    const GFont title_font = system_theme_get_font(TextStyleFont_MenuCellTitle);
+    const int16_t title_height = fonts_get_font_height(title_font);
+    const GFont subtitle_font = system_theme_get_font(TextStyleFont_MenuCellSubtitle);
+    const int16_t subtitle_height = fonts_get_font_height(subtitle_font);
+    const int16_t full_height = title_height + subtitle_height + 10;
+    const int horizontal_margin = menu_cell_basic_horizontal_inset();
+    const int vertical_margin = (cell_layer->bounds.size.h - full_height) / 2;
+
+    GRect sub_box = cell_layer->bounds;
+    sub_box.origin.x += horizontal_margin;
+    sub_box.origin.y += vertical_margin + title_height;
+    sub_box.size.w -= horizontal_margin;
+    sub_box.size.h = subtitle_height + 4;
+
+    const bool is_highlighted = menu_cell_layer_is_highlighted(cell_layer);
+    const GColor text_color = is_highlighted ? GColorWhite : GColorBlack;
+    GColor indicator_color = is_highlighted ? GColorWhite : GColorBlack;
+#if PBL_COLOR
+    if (!is_highlighted) {
+      indicator_color = GColorDarkGray;
+    }
+#endif
+    graphics_context_set_text_color(ctx, text_color);
+    graphics_context_set_fill_color(ctx, indicator_color);
+
+    const int16_t pip_x = sub_box.origin.x;
+    // Vertically center with the text on the "Connected" line (glyphs sit near baseline).
+    const int16_t pip_cy = sub_box.origin.y + subtitle_height - (subtitle_height * 7 / 24);
+
+    if (phone_idx == 0) {
+      // Phone 1: single vertical pip
+      const GRect pip = GRect(pip_x, pip_cy - 1, 2, 3);
+      graphics_fill_rect(ctx, &pip);
+    } else if (phone_idx == 1) {
+      // Phone 2: two vertical pips
+      const GRect pip1 = GRect(pip_x, pip_cy - 4, 2, 3);
+      const GRect pip2 = GRect(pip_x, pip_cy + 1, 2, 3);
+      graphics_fill_rect(ctx, &pip1);
+      graphics_fill_rect(ctx, &pip2);
+    }
+
+    sub_box.origin.x += 7;
+    sub_box.size.w -= 7;
+    graphics_draw_text(ctx, connected_string, subtitle_font, sub_box, GTextOverflowModeFill,
+                       GTextAlignmentLeft, nullptr);
+  }
 }
 #endif
 
 #if PBL_ROUND
 static void prv_draw_stored_remote_item_round(GContext *ctx, const Layer *cell_layer,
                                               const char *remote_name, const char *connected_string,
-                                              const char *le_string) {
+                                              const char *le_string, int phone_idx) {
+  // The round cell only renders the subtitle for the highlighted row, so only draw the
+  // multi-phone indicator pips when the "Connected" text they annotate is actually visible.
+  const bool has_indicator = (phone_idx >= 0 && connected_string && connected_string[0] != '\0' &&
+                              menu_cell_layer_is_highlighted(cell_layer));
   menu_cell_basic_draw(ctx, cell_layer, remote_name, connected_string, nullptr);
+
+  if (has_indicator) {
+    const GFont title_font = system_theme_get_font(TextStyleFont_MenuCellTitle);
+    const int16_t title_height = fonts_get_font_height(title_font);
+    const GFont subtitle_font = system_theme_get_font(TextStyleFont_MenuCellSubtitle);
+    const int16_t subtitle_height = fonts_get_font_height(subtitle_font);
+
+    const int16_t subtitle_y =
+        (cell_layer->bounds.size.h - title_height - subtitle_height) / 2 + title_height;
+    const GRect measure_box = GRect(0, 0, cell_layer->bounds.size.w, subtitle_height);
+    const int16_t text_w =
+        app_graphics_text_layout_get_content_size(connected_string, subtitle_font, measure_box,
+                                                  GTextOverflowModeFill, GTextAlignmentCenter)
+            .w;
+    const int16_t pip_x = cell_layer->bounds.size.w / 2 - text_w / 2 - 6;
+    const int16_t pip_cy = subtitle_y + subtitle_height - (subtitle_height * 7 / 24);
+
+    const bool is_highlighted = menu_cell_layer_is_highlighted(cell_layer);
+    GColor indicator_color = is_highlighted ? GColorWhite : GColorBlack;
+#if PBL_COLOR
+    if (!is_highlighted) {
+      indicator_color = GColorDarkGray;
+    }
+#endif
+    graphics_context_set_fill_color(ctx, indicator_color);
+
+    if (phone_idx == 0) {
+      const GRect pip = GRect(pip_x, pip_cy - 1, 2, 3);
+      graphics_fill_rect(ctx, &pip);
+    } else if (phone_idx == 1) {
+      const GRect pip1 = GRect(pip_x, pip_cy - 4, 2, 3);
+      const GRect pip2 = GRect(pip_x, pip_cy + 1, 2, 3);
+      graphics_fill_rect(ctx, &pip1);
+      graphics_fill_rect(ctx, &pip2);
+    }
+  }
 }
 #endif // PBL_ROUND
 
@@ -259,14 +384,22 @@ static void draw_stored_remote_item(GContext *ctx, const Layer *cell_layer, uint
   const size_t max_name_size = PBL_BT_DEVICE_NAME_BUFFER_SIZE - 2;
   const size_t name_size = strnlen(remote->name, PBL_BT_DEVICE_NAME_BUFFER_SIZE);
   char *remote_name = app_zalloc_check(max_name_size + sizeof(ellipsis));
-  strncpy(remote_name, remote->name, name_size);
+  strncpy(remote_name, remote->name, max_name_size);
   if (name_size > max_name_size) {
-    const size_t ellipsis_start_offset = pbl_utf8_get_size_truncate(remote_name, name_size);
+    const size_t ellipsis_start_offset = pbl_utf8_get_size_truncate(remote_name, max_name_size);
     strncpy(&remote_name[ellipsis_start_offset], ellipsis, sizeof(ellipsis));
   }
 
+  int phone_idx = -1;
+  if (connected && (data->max_phones > 1)) {
+    phone_idx = remote->ble.phone_idx;
+    if (phone_idx < 0) {
+      phone_idx = (int)device_index;
+    }
+  }
+
   PBL_IF_RECT_ELSE(prv_draw_stored_remote_item_rect, prv_draw_stored_remote_item_round)(
-      ctx, cell_layer, remote_name, connected_string, le_string);
+      ctx, cell_layer, remote_name, connected_string, le_string, phone_idx);
 
   app_free(remote_name);
 }
@@ -278,8 +411,14 @@ static int16_t prv_get_row_base_height(SettingsBluetoothData *data, uint16_t row
 }
 
 static const char *prv_get_hint(SettingsBluetoothData *data) {
-  if (data->remote_list_head) {
-    return pbl_i18n_get("Forget this device to pair a new device.", data);
+  const unsigned int num_remotes = list_count(data->remote_list_head);
+  if (num_remotes > 0U) {
+    if (num_remotes < data->max_phones) {
+      return pbl_i18n_get("Open the Pebble app on another phone to connect.", data);
+    }
+    return pbl_i18n_get(num_remotes == 1U ? "Forget this device to pair a new device."
+                                          : "Forget a device to pair a new device.",
+                        data);
   }
   if (bt_ctl_is_airplane_mode_on()) {
     return pbl_i18n_get("Disable Airplane Mode to connect.", data);
@@ -301,7 +440,7 @@ static int16_t prv_get_hint_height_for_font(SettingsBluetoothData *data, GFont f
 }
 
 static int16_t prv_get_hint_height(SettingsBluetoothData *data, uint16_t row, GFont *font) {
-  if (row != list_count(data->remote_list_head)) {
+  if (row != list_count(data->remote_list_head) + 1) {
     return 0;
   }
   const int16_t max_height =
@@ -333,7 +472,7 @@ static void prv_draw_hint(GContext *ctx, SettingsBluetoothData *data, const GRec
 
 static uint16_t prv_num_rows_cb(SettingsCallbacks *context) {
   SettingsBluetoothData *data = (SettingsBluetoothData *)context;
-  return list_count(data->remote_list_head) + 1;
+  return list_count(data->remote_list_head) + 2;
 }
 
 static int16_t prv_row_height_cb(SettingsCallbacks *context, uint16_t row, bool is_selected) {
@@ -379,9 +518,14 @@ static void prv_draw_row_cb(SettingsCallbacks *context, GContext *ctx, const Lay
     }
 
     menu_cell_basic_draw(ctx, cell_layer, title, subtitle, icon);
-  } else {
+  } else if (row <= list_count(data->remote_list_head)) {
     const uint16_t device_index = row - 1;
     draw_stored_remote_item(ctx, cell_layer, device_index, data);
+  } else {
+    const char *title = pbl_i18n_get("Phones Allowed", data);
+    const char *subtitle =
+        (data->max_phones == 1) ? pbl_i18n_get("1 Phone", data) : pbl_i18n_get("2 Phones", data);
+    menu_cell_basic_draw(ctx, cell_layer, title, subtitle, nullptr);
   }
 #if PBL_RECT
   ((Layer *)cell_layer)->bounds.size.h += hint_height;
@@ -397,23 +541,41 @@ static void prv_select_click_cb(SettingsCallbacks *context, uint16_t row) {
     settings_bluetooth_toggle_airplane_mode(data);
     return;
   }
-  if (!data->remote_list_head) {
+  const unsigned int num_remotes = list_count(data->remote_list_head);
+  if (row <= num_remotes) {
+    prv_reload_remote_list(data);
+    StoredRemote *remote = (StoredRemote *)list_get_at(data->remote_list_head, row - 1);
+    if (remote) {
+      settings_remote_menu_push(data, remote);
+    }
     return;
   }
-  prv_reload_remote_list(data);
-  StoredRemote *remote = (StoredRemote *)list_get_at(data->remote_list_head, row - 1);
-  settings_remote_menu_push(data, remote);
+  if (row == num_remotes + 1) {
+    const uint8_t new_max = (data->max_phones == 1) ? 2 : 1;
+    pbl_bt_set_max_phones(new_max);
+    bt_link_enforce_max_connections();
+    bt_advertising_set_reconnectable(pbl_bt_bond_count() > 0);
+    settings_bluetooth_update_remotes(data);
+    prv_update_pairability(data);
+    return;
+  }
 }
 
 static void prv_focus_handler(bool in_focus) {
   if (!in_focus) {
     return;
   }
-  settings_menu_reload_data(SettingsMenuItemBluetooth);
+  if (s_bluetooth_data) {
+    settings_bluetooth_update_remotes(s_bluetooth_data);
+    prv_update_pairability(s_bluetooth_data);
+  } else {
+    settings_menu_reload_data(SettingsMenuItemBluetooth);
+  }
 }
 
 static void prv_expand_cb(SettingsCallbacks *context) {
   SettingsBluetoothData *data = (SettingsBluetoothData *)context;
+  s_bluetooth_data = data;
 
   settings_bluetooth_update_remotes(data);
 
@@ -442,6 +604,9 @@ static void prv_expand_cb(SettingsCallbacks *context) {
     .fn = prv_remotes_changed,
     .context = data,
   };
+  data->did_enable_pairability = false;
+  prv_update_pairability(data);
+
   pbl_wire_subscribe(&data->bt_state_subscriber);
   pbl_wire_subscribe(&data->bt_connection_subscriber);
   pbl_wire_subscribe(&data->bt_pairing_subscriber);
@@ -456,6 +621,13 @@ static void prv_expand_cb(SettingsCallbacks *context) {
 // they consume a fair amount of power
 static void prv_hide_cb(SettingsCallbacks *context) {
   SettingsBluetoothData *data = (SettingsBluetoothData *)context;
+
+  if (data->did_enable_pairability) {
+    bt_pairability_release();
+    data->did_enable_pairability = false;
+  }
+
+  s_bluetooth_data = nullptr;
 
   pbl_wire_unsubscribe(&data->bt_state_subscriber);
   pbl_wire_unsubscribe(&data->bt_connection_subscriber);

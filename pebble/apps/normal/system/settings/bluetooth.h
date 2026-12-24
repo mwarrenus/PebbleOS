@@ -12,6 +12,7 @@
 typedef struct StoredRemoteBLE {
   ble_addr_t identity;
   bool connected;
+  int phone_idx;
 } StoredRemoteBLE;
 
 typedef struct StoredRemote {
