@@ -1,6 +1,22 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <stdbool.h>
+#include <stdint.h>
+
+#if __has_include(<nimble/ble.h>)
+#include <nimble/ble.h>
+#else
+// Host unit tests build without NimBLE; layout matches ble_addr_t.
+#ifndef PBL_BLE_ADDR_T_DEFINED
+#define PBL_BLE_ADDR_T_DEFINED
+typedef struct {
+  uint8_t type;
+  uint8_t val[6];
+} ble_addr_t;
+#endif
+#endif
+
 #include <pbl/fs/fs.h>
 #include <pbl/util/uuid.h>
 
@@ -25,6 +41,21 @@ static bool s_dismissal_sync;
 
 bool alerts_preferences_get_notification_dismissal_sync(void) {
   return s_dismissal_sync;
+}
+
+struct pbl_pp_session *blob_db_get_active_session(void) {
+  return nullptr;
+}
+
+bool ppogatt_get_peer_addr_for_session(const struct pbl_pp_session *session, ble_addr_t *addr_out) {
+  (void)session;
+  (void)addr_out;
+  return false;
+}
+
+int bt_bonding_get_pairing_index(const ble_addr_t *addr) {
+  (void)addr;
+  return -1;
 }
 
 PBL_TEST_SETUP(notif_db) {

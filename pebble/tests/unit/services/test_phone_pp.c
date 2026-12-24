@@ -1,6 +1,22 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <stdbool.h>
+#include <stdint.h>
+
+#if __has_include(<nimble/ble.h>)
+#include <nimble/ble.h>
+#else
+// Host unit tests build without NimBLE; layout matches ble_addr_t.
+#ifndef PBL_BLE_ADDR_T_DEFINED
+#define PBL_BLE_ADDR_T_DEFINED
+typedef struct {
+  uint8_t type;
+  uint8_t val[6];
+} ble_addr_t;
+#endif
+#endif
+
 #include <pbl/pp/session.h>
 
 #include <fake_session.h>
@@ -9,6 +25,17 @@
 #include <pebble/services/phone_call.h>
 #include <pebble/services/phone_call_util.h>
 #include <pebble/services/phone_pp.h>
+
+bool ppogatt_get_peer_addr_for_session(const struct pbl_pp_session *session, ble_addr_t *addr_out) {
+  (void)session;
+  (void)addr_out;
+  return false;
+}
+
+const char *bt_bonding_get_connection_marker_prefix(const ble_addr_t *addr) {
+  (void)addr;
+  return "";
+}
 
 extern void phone_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t *iter,
                                         size_t length);

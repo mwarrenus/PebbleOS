@@ -206,8 +206,10 @@ static void prv_handle_database_insert(struct pbl_pp_session *session, const uin
   }
 
   // perform action on database and return result
+  blob_db_set_active_session(session);
   int ret = time64 ? blob_db_insert(db_id, key_bytes, key_size, value_bytes, value_size)
                    : blob_db_insert_time32(db_id, key_bytes, key_size, value_bytes, value_size);
+  blob_db_set_active_session(nullptr);
   prv_send_response(session, token, prv_interpret_db_ret_val(ret));
 }
 
@@ -248,8 +250,10 @@ static void prv_handle_database_insert_with_timestamp(struct pbl_pp_session *ses
   // Only Settings BlobDB supports timestamped insert
   if (db_id != BlobDBIdSettings) {
     // Fall back to regular insert for other databases
+    blob_db_set_active_session(session);
     int ret = time64 ? blob_db_insert(db_id, key_bytes, key_size, value_bytes, value_size)
                      : blob_db_insert_time32(db_id, key_bytes, key_size, value_bytes, value_size);
+    blob_db_set_active_session(nullptr);
     prv_send_response(session, token, prv_interpret_db_ret_val(ret));
     return;
   }

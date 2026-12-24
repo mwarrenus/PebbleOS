@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 
+#include <pbl/bluetooth/max_phones.h>
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/malloc.h>
 #include <pbl/logging/logging.h>
@@ -10,6 +11,8 @@
 #include <pbl/util/utf8_string.h>
 
 #include <pebble/resource/resource_storage_impl.h>
+#include <pebble/services/bluetooth/bonding.h>
+#include <pebble/services/notifications/ancs/ancs.h>
 #include <pebble/services/notifications/ancs/ancs_item.h>
 #include <pebble/services/notifications/ancs/ancs_notifications.h>
 #include <pebble/services/notifications/ancs/ancs_notifications_util.h>
@@ -378,6 +381,13 @@ TimelineItem *ancs_item_create_and_populate(const struct pbl_bt_ancs_attr *const
 
   size_t required_space_for_strings = 0;
 
+  uint8_t phone_idx = 0;
+  if (pbl_bt_get_max_phones() > 1) {
+    ble_addr_t peer_addr;
+    const int idx = ancs_get_peer_addr(&peer_addr) ? bt_bonding_get_pairing_index(&peer_addr) : -1;
+    phone_idx = (idx == 1) ? 1 : 0;
+  }
+
   required_space_for_strings += prv_max_ellipsified_cstring_size(title);
   required_space_for_strings += prv_max_ellipsified_cstring_size(display_name);
   required_space_for_strings += prv_max_ellipsified_cstring_size(subtitle);
@@ -470,6 +480,7 @@ TimelineItem *ancs_item_create_and_populate(const struct pbl_bt_ancs_attr *const
   }
 
   item->header.timestamp = timestamp;
+  item->header.phone_idx = phone_idx;
 
   prv_populate_attributes(item, &buffer, title, display_name, subtitle, message, app_id,
                           app_metadata, notif_prefs, has_multimedia);

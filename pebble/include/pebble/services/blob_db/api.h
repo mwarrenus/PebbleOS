@@ -416,4 +416,20 @@ BlobDBDirtyItem *blob_db_get_dirty_list(BlobDBId db_id);
  */
 int blob_db_mark_synced(BlobDBId db_id, uint8_t *key, int key_len);
 
+struct pbl_pp_session;
+
+/**
+ * @brief Set the active pbl_pp_session for the current BlobDB operation.
+ *
+ * @param session Active session, or nullptr.
+ */
+void blob_db_set_active_session(struct pbl_pp_session *session);
+
+/**
+ * @brief Get the active pbl_pp_session for the current BlobDB operation.
+ *
+ * @return Active session or nullptr.
+ */
+struct pbl_pp_session *blob_db_get_active_session(void);
+
 /** @} */
