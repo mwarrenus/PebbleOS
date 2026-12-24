@@ -6,6 +6,7 @@
 
 #include <errno.h>
 
+#include <pbl/bluetooth/max_phones.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/mutex.h>
@@ -66,19 +67,23 @@ static void prv_log_event(const struct pbl_pp_session *session, bool is_open) {
 
 static int prv_close_system_session(void) {
   struct pbl_pp_session *existing = nullptr;
+  uint8_t count = 0U;
 
   pbl_pp__lock();
   for (struct pbl_pp_session *s = s_sessions; s != nullptr;
        s = (struct pbl_pp_session *)s->node.next) {
     if (!s->transport->shared) {
+      count++;
+      // Oldest non-shared session is at the tail since new sessions are prepended.
       existing = s;
-      break;
     }
   }
-  const struct pbl_pp_transport *transport = (existing != nullptr) ? existing->transport : nullptr;
+  const uint8_t max_sessions = pbl_bt_get_max_phones();
+  const struct pbl_pp_transport *transport =
+      (count >= max_sessions && existing != nullptr) ? existing->transport : nullptr;
   pbl_pp__unlock();
 
-  if (existing == nullptr) {
+  if (count < max_sessions || existing == nullptr) {
     return 0;
   }
   if (transport->close == nullptr) {

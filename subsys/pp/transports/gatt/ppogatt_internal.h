@@ -3,7 +3,21 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
+
+#if __has_include(<nimble/ble.h>)
+#include <nimble/ble.h>
+#else
+// Host unit tests build without NimBLE; layout matches ble_addr_t.
+#ifndef PBL_BLE_ADDR_T_DEFINED
+#define PBL_BLE_ADDR_T_DEFINED
+typedef struct {
+  uint8_t type;
+  uint8_t val[6];
+} ble_addr_t;
+#endif
+#endif
 
 #include <pbl/kernel/compiler.h>
 #include <pbl/pp/transports/gatt.h>
@@ -139,3 +153,9 @@ void ppogatt_reversed_service_subscribed(uint16_t conn_handle);
 void ppogatt_reversed_service_unsubscribed(uint16_t conn_handle);
 //! @param buf The packet, on the kernel heap: freed by the callee.
 void ppogatt_reversed_service_data_written(uint16_t conn_handle, uint8_t *buf, uint16_t len);
+
+struct pbl_pp_session;
+
+//! Get the identity address of the peer of the given session.
+//! @return True if the session was found and its peer address copied to @p addr_out.
+bool ppogatt_get_peer_addr_for_session(const struct pbl_pp_session *session, ble_addr_t *addr_out);

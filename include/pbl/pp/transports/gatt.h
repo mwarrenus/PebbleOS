@@ -60,6 +60,13 @@ void pbl_pp_gatt_create(void);
 void pbl_pp_gatt_destroy(void);
 
 /**
+ * @brief Stop PPoGATT discovery and close sessions on a single connection.
+ *
+ * @param conn_handle The connection that disconnected.
+ */
+void pbl_pp_gatt_disconnect(uint16_t conn_handle);
+
+/**
  * @brief Look for the PPoGATT service of the phone, and open a session with it.
  *
  * Only the system service is accepted. If the phone shows several, e.g. a stale one
@@ -76,6 +83,13 @@ void pbl_pp_gatt_discover(uint16_t conn_handle);
  * is closed.
  */
 void pbl_pp_gatt_handle_services_changed(void);
+
+/**
+ * @brief Look for PPoGATT services again on a specific connection.
+ *
+ * @param conn_handle The connection whose services changed.
+ */
+void pbl_pp_gatt_handle_services_changed_for(uint16_t conn_handle);
 
 /** @brief Close the sessions with the PPoGATT services of the phone. */
 void pbl_pp_gatt_invalidate_all_references(void);

@@ -27,10 +27,12 @@
 #include <host/ble_att.h>
 #include <host/ble_gap.h>
 #include <host/ble_hs.h>
+#include <syscfg/syscfg.h>
 
 //! How many PPoGATT services of the phone are looked for. Only the host's system one counts, but
 //! iOS keeps the service of an app that crashed for a while next to the one of its new run.
 #define FORWARD_SERVICES_MAX 4
+#define FORWARD_CONNS_MAX    MYNEWT_VAL(BLE_MAX_CONNECTIONS)
 
 static const ble_uuid128_t s_forward_svc_uuid = PPOGATT_UUID128_INIT(PPOGATT_SERVICE_UUID);
 static const ble_uuid128_t s_forward_data_uuid =
@@ -43,9 +45,18 @@ static const ble_uuid_t *const s_forward_chr_uuids[PBL_PP_GATT_CHARACTERISTIC_NU
   [PBL_PP_GATT_CHARACTERISTIC_META] = &s_forward_meta_uuid.u,
 };
 
-//! The clients of the phone's PPoGATT services, one per instance of the service.
-static struct pbl_bt_gattc_chr s_forward_chrs[FORWARD_SERVICES_MAX][PBL_PP_GATT_CHARACTERISTIC_NUM];
-static struct pbl_bt_gattc_service s_forward_services[FORWARD_SERVICES_MAX];
+//! Per-connection forward PPoGATT discovery state.
+typedef struct {
+  uint16_t conn_handle;
+  uint32_t generation;
+  bool active;
+  //! Caps rediscovery on stale meta handles to once per BLE connection.
+  bool rediscovery_requested;
+  struct pbl_bt_gattc_chr chrs[FORWARD_SERVICES_MAX][PBL_PP_GATT_CHARACTERISTIC_NUM];
+  struct pbl_bt_gattc_service services[FORWARD_SERVICES_MAX];
+} ForwardConn;
+
+static ForwardConn s_forward_conns[FORWARD_CONNS_MAX];
 
 typedef enum {
   StateDisconnectedReadingMeta,
@@ -87,7 +98,9 @@ typedef struct PPoGATTClient {
 
   //! State for the forward role (phone hosts the GATT service).
   struct {
-    //! Which of the phone's PPoGATT services, the index in s_forward_services.
+    //! Index in s_forward_conns.
+    uint8_t conn_idx;
+    //! Which of the phone's PPoGATT services, the index in s_forward_conns[conn_idx].services.
     uint8_t instance;
   } fwd;
 
@@ -180,18 +193,10 @@ static struct pbl_wallclock_work s_ack_work;
 
 static uint8_t s_disconnect_counter;
 
-//! Caps rediscovery on stale meta handles to once per BLE connection.
-static bool s_rediscovery_requested_this_connection;
-
-//! The connection the phone's PPoGATT services are looked for on.
-static uint16_t s_forward_conn_handle;
-
-//! Tells what the service clients report for a search that was given up from the current one.
-static uint32_t s_forward_generation;
-
-//! The connection on which the phone started a reversed PPoG handshake, or
-//! BLE_HS_CONN_HANDLE_NONE. Forward PPoG yields to reversed on this connection.
-static uint16_t s_reversed_active_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+//! Connections on which the phone started a reversed PPoG handshake. Forward PPoG yields to
+//! reversed on those connections.
+static uint16_t s_reversed_active_handles[FORWARD_CONNS_MAX];
+static bool s_reversed_handles_initialized;
 
 // -------------------------------------------------------------------------------------------------
 // Function Prototypes
@@ -206,9 +211,78 @@ static void prv_meta_read_retry_fn(struct pbl_work *work);
 static void prv_send_retry_fn(struct pbl_work *work);
 
 static void prv_forward_init(void);
-static void prv_forward_discover(uint8_t instance);
-static void prv_forward_restart(void);
-static void prv_forward_stop(void);
+static void prv_forward_discover(uint8_t conn_idx, uint8_t instance);
+static void prv_forward_restart(uint8_t conn_idx);
+static void prv_forward_stop_conn(uint8_t conn_idx);
+static void prv_forward_stop_all(void);
+
+static void prv_reversed_handles_init_once(void) {
+  if (s_reversed_handles_initialized) {
+    return;
+  }
+  for (uint8_t i = 0; i < FORWARD_CONNS_MAX; i++) {
+    s_reversed_active_handles[i] = BLE_HS_CONN_HANDLE_NONE;
+  }
+  s_reversed_handles_initialized = true;
+}
+
+static bool prv_is_reversed_active(uint16_t conn_handle) {
+  prv_reversed_handles_init_once();
+  if (conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+    return false;
+  }
+  for (uint8_t i = 0; i < FORWARD_CONNS_MAX; i++) {
+    if (s_reversed_active_handles[i] == conn_handle) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void prv_set_reversed_active(uint16_t conn_handle, bool active) {
+  prv_reversed_handles_init_once();
+  if (conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+    return;
+  }
+  for (uint8_t i = 0; i < FORWARD_CONNS_MAX; i++) {
+    if (s_reversed_active_handles[i] == conn_handle) {
+      if (!active) {
+        s_reversed_active_handles[i] = BLE_HS_CONN_HANDLE_NONE;
+      }
+      return;
+    }
+  }
+  if (active) {
+    for (uint8_t i = 0; i < FORWARD_CONNS_MAX; i++) {
+      if (s_reversed_active_handles[i] == BLE_HS_CONN_HANDLE_NONE) {
+        s_reversed_active_handles[i] = conn_handle;
+        return;
+      }
+    }
+  }
+}
+
+static int prv_find_forward_conn_idx(uint16_t conn_handle) {
+  for (uint8_t c = 0; c < FORWARD_CONNS_MAX; c++) {
+    if (s_forward_conns[c].active && s_forward_conns[c].conn_handle == conn_handle) {
+      return c;
+    }
+  }
+  return -1;
+}
+
+static uint8_t prv_alloc_forward_conn_idx(uint16_t conn_handle) {
+  const int existing = prv_find_forward_conn_idx(conn_handle);
+  if (existing >= 0) {
+    return (uint8_t)existing;
+  }
+  for (uint8_t c = 0; c < FORWARD_CONNS_MAX; c++) {
+    if (!s_forward_conns[c].active) {
+      return c;
+    }
+  }
+  return 0;
+}
 
 // -------------------------------------------------------------------------------------------------
 void pbl_pp_gatt_configure(const struct pbl_pp_gatt_config *config) {
@@ -231,7 +305,8 @@ static void prv_unlock(void) {
 }
 
 static uint16_t prv_get_conn_handle(const PPoGATTClient *client) {
-  return (client->role == PPoGATTRoleReversed) ? client->rev.conn_handle : s_forward_conn_handle;
+  return (client->role == PPoGATTRoleReversed) ? client->rev.conn_handle
+                                               : s_forward_conns[client->fwd.conn_idx].conn_handle;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -425,7 +500,8 @@ static void prv_delete_client(PPoGATTClient *client, bool is_disconnected, Delet
   // Unsubscribe from the phone's Data characteristic (forward role only):
   if (client->role == PPoGATTRoleForward && client->state > StateDisconnectedSubscribingData &&
       !is_disconnected) {
-    struct pbl_bt_gattc_service *svc = &s_forward_services[client->fwd.instance];
+    struct pbl_bt_gattc_service *svc =
+        &s_forward_conns[client->fwd.conn_idx].services[client->fwd.instance];
     // Release the lock before calling into NimBLE.
     prv_unlock();
     (void)pbl_bt_gattc_service_subscribe(svc, PBL_PP_GATT_CHARACTERISTIC_DATA, false);
@@ -436,9 +512,8 @@ static void prv_delete_client(PPoGATTClient *client, bool is_disconnected, Delet
     pbl_pp_session_close(client->session);
   }
 
-  if (client->role == PPoGATTRoleReversed &&
-      s_reversed_active_conn_handle == client->rev.conn_handle) {
-    s_reversed_active_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+  if (client->role == PPoGATTRoleReversed) {
+    prv_set_reversed_active(client->rev.conn_handle, false);
   }
 
   list_remove(&client->node, (ListNode **)&s_ppogatt_head, nullptr);
@@ -453,29 +528,60 @@ static void prv_delete_client(PPoGATTClient *client, bool is_disconnected, Delet
 
 // -------------------------------------------------------------------------------------------------
 
+typedef struct {
+  uint8_t conn_idx;
+  uint8_t instance;
+} ForwardLookup;
+
 static bool prv_forward_instance_filter_callback(ListNode *found_node, void *data) {
   const PPoGATTClient *client = (const PPoGATTClient *)found_node;
-  return (client->role == PPoGATTRoleForward && client->fwd.instance == (uintptr_t)data);
+  const ForwardLookup *lookup = (const ForwardLookup *)data;
+  return (client->role == PPoGATTRoleForward && client->fwd.conn_idx == lookup->conn_idx &&
+          client->fwd.instance == lookup->instance);
 }
 
-static PPoGATTClient *prv_find_forward_client_with_instance(uint8_t instance) {
+static PPoGATTClient *prv_find_forward_client(uint8_t conn_idx, uint8_t instance) {
+  ForwardLookup lookup = {
+    .conn_idx = conn_idx,
+    .instance = instance,
+  };
   return (PPoGATTClient *)list_find((ListNode *)s_ppogatt_head,
-                                    prv_forward_instance_filter_callback,
-                                    (void *)(uintptr_t)instance);
+                                    prv_forward_instance_filter_callback, &lookup);
 }
 
 // -------------------------------------------------------------------------------------------------
 
+typedef struct {
+  const PPoGATTClient *other_than;
+  int conn_idx; // -1 matches any forward connection
+} ForwardAcceptedLookup;
+
 //! A forward client whose service proved to be the system one.
 static bool prv_forward_accepted_filter_callback(ListNode *found_node, void *data) {
   const PPoGATTClient *client = (const PPoGATTClient *)found_node;
-  return (client->role == PPoGATTRoleForward && client != data &&
+  const ForwardAcceptedLookup *lookup = (const ForwardAcceptedLookup *)data;
+  return (client->role == PPoGATTRoleForward && client != lookup->other_than &&
+          (lookup->conn_idx < 0 || client->fwd.conn_idx == (uint8_t)lookup->conn_idx) &&
           client->state >= StateDisconnectedSubscribingData);
 }
 
-static PPoGATTClient *prv_find_accepted_forward_client(const PPoGATTClient *other_than) {
+static PPoGATTClient *prv_find_accepted_forward_client_for_conn(uint8_t conn_idx,
+                                                                const PPoGATTClient *other_than) {
+  ForwardAcceptedLookup lookup = {
+    .other_than = other_than,
+    .conn_idx = conn_idx,
+  };
   return (PPoGATTClient *)list_find((ListNode *)s_ppogatt_head,
-                                    prv_forward_accepted_filter_callback, (void *)other_than);
+                                    prv_forward_accepted_filter_callback, &lookup);
+}
+
+static PPoGATTClient *prv_find_accepted_forward_client(const PPoGATTClient *other_than) {
+  ForwardAcceptedLookup lookup = {
+    .other_than = other_than,
+    .conn_idx = -1,
+  };
+  return (PPoGATTClient *)list_find((ListNode *)s_ppogatt_head,
+                                    prv_forward_accepted_filter_callback, &lookup);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -493,7 +599,8 @@ static PPoGATTClient *prv_find_reversed_client_for_conn(uint16_t conn_handle) {
 
 static bool prv_forward_connection_filter_callback(ListNode *found_node, void *data) {
   const PPoGATTClient *client = (const PPoGATTClient *)found_node;
-  return (client->role == PPoGATTRoleForward && (uint16_t)(uintptr_t)data == s_forward_conn_handle);
+  return (client->role == PPoGATTRoleForward &&
+          s_forward_conns[client->fwd.conn_idx].conn_handle == (uint16_t)(uintptr_t)data);
 }
 
 static PPoGATTClient *prv_find_forward_client_for_conn(uint16_t conn_handle) {
@@ -739,8 +846,7 @@ static void prv_handle_data_notification(PPoGATTClient *client, const uint8_t *v
   }
   if (PBL_UNLIKELY(packet->type == PPoGATTPacketTypeResetRequest)) {
     PBL_LOG_INFO("Got reset request!");
-    if (client->role == PPoGATTRoleReversed &&
-        s_reversed_active_conn_handle != client->rev.conn_handle) {
+    if (client->role == PPoGATTRoleReversed && !prv_is_reversed_active(client->rev.conn_handle)) {
       prv_reversed_take_over(client);
     }
     prv_handle_reset_request(client);
@@ -771,18 +877,18 @@ static void prv_handle_data_notification(PPoGATTClient *client, const uint8_t *v
 
 static void prv_rediscover_main_cb(void *data) {
   // The handles may be stale: forget the services, and look for them again.
-  prv_forward_restart();
+  prv_forward_restart((uint8_t)(uintptr_t)data);
 }
 
 static void prv_rediscover_work_cb(void *data) {
-  pbl_pp_main_call(prv_rediscover_main_cb, nullptr);
+  pbl_pp_main_call(prv_rediscover_main_cb, data);
 }
 
 static void prv_request_meta_rediscovery(PPoGATTClient *client) {
   pbl_mutex_assert_held(&s_lock, true);
 
   // Not from here: the caller is about to delete the client, which looking again does as well.
-  pbl_sys_work_call(prv_rediscover_work_cb, nullptr);
+  pbl_sys_work_call(prv_rediscover_work_cb, (void *)(uintptr_t)client->fwd.conn_idx);
 }
 
 static void prv_retry_meta_read(PPoGATTClient *client) {
@@ -796,18 +902,19 @@ static void prv_retry_meta_read(PPoGATTClient *client) {
                PPOGATT_META_READ_RETRY_COUNT_MAX);
 
   client->state = StateDisconnectedReadingMeta;
+  const uint8_t conn_idx = client->fwd.conn_idx;
   const uint8_t instance = client->fwd.instance;
 
   // Release the lock before calling into NimBLE.
   prv_unlock();
 
-  const int result =
-      pbl_bt_gattc_service_read(&s_forward_services[instance], PBL_PP_GATT_CHARACTERISTIC_META);
+  const int result = pbl_bt_gattc_service_read(&s_forward_conns[conn_idx].services[instance],
+                                               PBL_PP_GATT_CHARACTERISTIC_META);
 
   // Re-acquire the lock before accessing client state again
   prv_lock();
 
-  client = prv_find_forward_client_with_instance(instance);
+  client = prv_find_forward_client(conn_idx, instance);
   if (!client) {
     return;
   }
@@ -871,30 +978,31 @@ static void prv_handle_meta_read(PPoGATTClient *client, const uint8_t *value, si
   const PPoGATTSessionType session_type = meta->pp_session_type;
 
   // Save data needed across the the lock release
+  const uint8_t conn_idx = client->fwd.conn_idx;
   const uint8_t instance = client->fwd.instance;
 
   // Release the lock before subscribing, which calls into NimBLE.
   prv_unlock();
 
-  const int e = pbl_bt_gattc_service_subscribe(&s_forward_services[instance],
+  const int e = pbl_bt_gattc_service_subscribe(&s_forward_conns[conn_idx].services[instance],
                                                PBL_PP_GATT_CHARACTERISTIC_DATA, true);
 
   // Re-acquire the lock before accessing client state
   prv_lock();
 
   // Re-validate client pointer after releasing lock, as it may have been removed
-  client = prv_find_forward_client_with_instance(instance);
+  client = prv_find_forward_client(conn_idx, instance);
   if (!client) {
     return;
   }
 
   if (e == 0) {
-    // Delete any existing client, last one wins.
+    // Delete any existing client on the same connection, last one wins.
     // iOS behavior is a bit strange when it comes to service persistence. When an app crashes or
     // gets killed through Xcode, the service records persist. When the app is relaunched again,
     // a new service will get added again. The old one remains when it was killed through Xcode
     // before. The old one seems to go away *after* the new one gets added in the crash scenario.
-    PPoGATTClient *existing_client = prv_find_accepted_forward_client(client);
+    PPoGATTClient *existing_client = prv_find_accepted_forward_client_for_conn(conn_idx, client);
     if (existing_client) {
       PBL_LOG_ERR("Found another PPoGATT server. Keeping only the last one.");
       prv_delete_client(existing_client, true /* is_disconnected */, DeleteReason_DuplicateServer);
@@ -920,9 +1028,9 @@ handle_retriable_error:
   PBL_LOG_ERR("PPoGATT meta read failed after %u retries", PPOGATT_META_READ_RETRY_COUNT_MAX);
 
   // Cached handle may be stale; try once with fresh discovery.
-  if (!s_rediscovery_requested_this_connection) {
+  if (!s_forward_conns[client->fwd.conn_idx].rediscovery_requested) {
     PBL_LOG_INFO("Triggering GATT rediscovery for fresh PPoGATT handles");
-    s_rediscovery_requested_this_connection = true;
+    s_forward_conns[client->fwd.conn_idx].rediscovery_requested = true;
     prv_request_meta_rediscovery(client);
   }
 
@@ -938,8 +1046,12 @@ void pbl_pp_gatt_create(void) {
   prv_lock();
   {
     PBL_ASSERTN(pbl_pp_main_is_current());
-    PBL_ASSERTN(!s_ppogatt_head);
-    s_rediscovery_requested_this_connection = false;
+    prv_reversed_handles_init_once();
+    if (!s_ppogatt_head) {
+      for (uint8_t c = 0; c < FORWARD_CONNS_MAX; c++) {
+        s_forward_conns[c].rediscovery_requested = false;
+      }
+    }
     prv_forward_init();
   }
   prv_unlock();
@@ -978,7 +1090,7 @@ static void prv_reversed_take_over(PPoGATTClient *client) {
     PBL_LOG_INFO("Reversed PPoG taking over from forward client");
     prv_delete_client(forward, false /* is_disconnected */, DeleteReason_DuplicateServer);
   }
-  s_reversed_active_conn_handle = client->rev.conn_handle;
+  prv_set_reversed_active(client->rev.conn_handle, true);
 }
 
 static void prv_reversed_start(uint16_t conn_handle) {
@@ -1094,10 +1206,11 @@ void ppogatt_reversed_service_data_written(uint16_t conn_handle, uint8_t *buf, u
 
 // -------------------------------------------------------------------------------------------------
 
-void pbl_pp_gatt_handle_service_discovered(uint8_t instance) {
+static void prv_handle_service_discovered(uint8_t conn_idx, uint8_t instance) {
   PBL_LOG_INFO("PPoGATT service discovered, starting handshake");
 
-  if (ble_gap_conn_find(s_forward_conn_handle, nullptr) != 0) {
+  const uint16_t conn_handle = s_forward_conns[conn_idx].conn_handle;
+  if (ble_gap_conn_find(conn_handle, nullptr) != 0) {
     return;
   }
 
@@ -1105,7 +1218,7 @@ void pbl_pp_gatt_handle_service_discovered(uint8_t instance) {
   {
     // Reversed PPoG has priority: ignore the forward service if reversed is
     // active on this connection.
-    if (s_reversed_active_conn_handle == s_forward_conn_handle) {
+    if (prv_is_reversed_active(conn_handle)) {
       prv_unlock();
       PBL_LOG_DBG("Reversed PPoG active, skipping forward");
       return;
@@ -1118,6 +1231,7 @@ void pbl_pp_gatt_handle_service_discovered(uint8_t instance) {
       return;
     }
     client->role = PPoGATTRoleForward;
+    client->fwd.conn_idx = conn_idx;
     client->fwd.instance = instance;
 
     PBL_LOG_DBG("PPoGATT reading meta characteristic");
@@ -1125,13 +1239,13 @@ void pbl_pp_gatt_handle_service_discovered(uint8_t instance) {
     // Release the lock before calling into NimBLE.
     prv_unlock();
 
-    const int result =
-        pbl_bt_gattc_service_read(&s_forward_services[instance], PBL_PP_GATT_CHARACTERISTIC_META);
+    const int result = pbl_bt_gattc_service_read(&s_forward_conns[conn_idx].services[instance],
+                                                 PBL_PP_GATT_CHARACTERISTIC_META);
 
     // Re-acquire the lock before accessing client state again
     prv_lock();
 
-    client = prv_find_forward_client_with_instance(instance);
+    client = prv_find_forward_client(conn_idx, instance);
     if (client && result != 0) {
       PBL_LOG_ERR("PPoGATT meta read initiation failed: err=%d", result);
       // Read failed, probably disconnected or insufficient resources
@@ -1141,18 +1255,23 @@ void pbl_pp_gatt_handle_service_discovered(uint8_t instance) {
   prv_unlock();
 }
 
+void pbl_pp_gatt_handle_service_discovered(uint8_t instance) {
+  prv_handle_service_discovered(0, instance);
+}
+
 // -------------------------------------------------------------------------------------------------
 
-void pbl_pp_gatt_handle_subscribe(uint8_t instance, bool is_subscribed, int error) {
+static void prv_handle_subscribe(uint8_t conn_idx, uint8_t instance, bool is_subscribed,
+                                 int error) {
   prv_lock();
   {
-    PPoGATTClient *client = prv_find_forward_client_with_instance(instance);
+    PPoGATTClient *client = prv_find_forward_client(conn_idx, instance);
     if (!client && is_subscribed) {
       PBL_LOG_ERR("PPoGATT Client could be found, unsubscribing");
       // Attempt to unsubscribe to avoid wasting bandwidth.
       // Release the lock before calling into NimBLE.
       prv_unlock();
-      (void)pbl_bt_gattc_service_subscribe(&s_forward_services[instance],
+      (void)pbl_bt_gattc_service_subscribe(&s_forward_conns[conn_idx].services[instance],
                                            PBL_PP_GATT_CHARACTERISTIC_DATA, false);
       prv_lock();
       goto unlock;
@@ -1179,14 +1298,18 @@ unlock:
   prv_unlock();
 }
 
+void pbl_pp_gatt_handle_subscribe(uint8_t instance, bool is_subscribed, int error) {
+  prv_handle_subscribe(0, instance, is_subscribed, error);
+}
+
 // -------------------------------------------------------------------------------------------------
 
-void pbl_pp_gatt_handle_read_or_notification(uint8_t instance,
-                                             enum pbl_pp_gatt_characteristic characteristic,
-                                             const uint8_t *value, size_t value_length, int error) {
+static void prv_handle_read_or_notification(uint8_t conn_idx, uint8_t instance,
+                                            enum pbl_pp_gatt_characteristic characteristic,
+                                            const uint8_t *value, size_t value_length, int error) {
   prv_lock();
   {
-    PPoGATTClient *client = prv_find_forward_client_with_instance(instance);
+    PPoGATTClient *client = prv_find_forward_client(conn_idx, instance);
     if (!client) {
       PBL_LOG_DBG("Got notification/read for unknown client");
       goto unlock;
@@ -1199,6 +1322,12 @@ void pbl_pp_gatt_handle_read_or_notification(uint8_t instance,
   }
 unlock:
   prv_unlock();
+}
+
+void pbl_pp_gatt_handle_read_or_notification(uint8_t instance,
+                                             enum pbl_pp_gatt_characteristic characteristic,
+                                             const uint8_t *value, size_t value_length, int error) {
+  prv_handle_read_or_notification(0, instance, characteristic, value, value_length, error);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1215,6 +1344,7 @@ typedef enum {
 typedef struct {
   ForwardEventType type;
   uint32_t generation;
+  uint8_t conn_idx;
   uint8_t instance;
   uint8_t characteristic;
   int status;
@@ -1222,10 +1352,10 @@ typedef struct {
   uint8_t data[];
 } ForwardEvent;
 
-static void prv_forward_invalidate(uint8_t instance) {
+static void prv_forward_invalidate(uint8_t conn_idx, uint8_t instance) {
   prv_lock();
   {
-    PPoGATTClient *client = prv_find_forward_client_with_instance(instance);
+    PPoGATTClient *client = prv_find_forward_client(conn_idx, instance);
     if (client) {
       prv_delete_client(client, true /* is_disconnected */, DeleteReason_InvalidateAllReferences);
     }
@@ -1236,7 +1366,8 @@ static void prv_forward_invalidate(uint8_t instance) {
 static void prv_forward_event_main_cb(void *data) {
   ForwardEvent *event = data;
 
-  if (event->generation != s_forward_generation) {
+  if (event->conn_idx >= FORWARD_CONNS_MAX ||
+      event->generation != s_forward_conns[event->conn_idx].generation) {
     pbl_free(event);
     return;
   }
@@ -1244,12 +1375,12 @@ static void prv_forward_event_main_cb(void *data) {
   switch (event->type) {
     case ForwardEventDiscovered:
       // Found again elsewhere, or gone: what there was is of no use.
-      prv_forward_invalidate(event->instance);
+      prv_forward_invalidate(event->conn_idx, event->instance);
       if (event->status == 0) {
-        pbl_pp_gatt_handle_service_discovered(event->instance);
+        prv_handle_service_discovered(event->conn_idx, event->instance);
         // An app of the phone may host one more.
         if (event->instance + 1 < FORWARD_SERVICES_MAX) {
-          prv_forward_discover(event->instance + 1);
+          prv_forward_discover(event->conn_idx, event->instance + 1);
         }
       } else if (event->status == -ENOENT || event->status == -ENOTCONN) {
         PBL_LOG_DBG("PPoGATT service %u not there (%d)", event->instance, event->status);
@@ -1259,13 +1390,13 @@ static void prv_forward_event_main_cb(void *data) {
       break;
     case ForwardEventSubscribed:
     case ForwardEventUnsubscribed:
-      pbl_pp_gatt_handle_subscribe(event->instance, event->type == ForwardEventSubscribed,
-                                   event->status);
+      prv_handle_subscribe(event->conn_idx, event->instance, event->type == ForwardEventSubscribed,
+                           event->status);
       break;
     case ForwardEventRead:
     case ForwardEventNotified:
-      pbl_pp_gatt_handle_read_or_notification(event->instance, event->characteristic, event->data,
-                                              event->length, event->status);
+      prv_handle_read_or_notification(event->conn_idx, event->instance, event->characteristic,
+                                      event->data, event->length, event->status);
       break;
   }
 
@@ -1275,6 +1406,20 @@ static void prv_forward_event_main_cb(void *data) {
 static void prv_put_forward_event(struct pbl_bt_gattc_service *svc, ForwardEventType type,
                                   uint8_t characteristic, int status, const uint8_t *data,
                                   uint16_t length) {
+  uint8_t conn_idx = FORWARD_CONNS_MAX;
+  uint8_t instance = 0;
+  for (uint8_t c = 0; c < FORWARD_CONNS_MAX; c++) {
+    if (svc >= s_forward_conns[c].services &&
+        svc < s_forward_conns[c].services + FORWARD_SERVICES_MAX) {
+      conn_idx = c;
+      instance = (uint8_t)(svc - s_forward_conns[c].services);
+      break;
+    }
+  }
+  if (conn_idx >= FORWARD_CONNS_MAX) {
+    return;
+  }
+
   ForwardEvent *event = pbl_malloc(sizeof(*event) + length);
   if (!event) {
     PBL_LOG_ERR("PPoGATT event %d: out of memory", type);
@@ -1283,8 +1428,9 @@ static void prv_put_forward_event(struct pbl_bt_gattc_service *svc, ForwardEvent
 
   *event = (ForwardEvent){
     .type = type,
-    .generation = s_forward_generation,
-    .instance = svc - s_forward_services,
+    .generation = s_forward_conns[conn_idx].generation,
+    .conn_idx = conn_idx,
+    .instance = instance,
     .characteristic = characteristic,
     .status = status,
     .length = length,
@@ -1323,68 +1469,116 @@ static const struct pbl_bt_gattc_service_cb s_forward_cb = {
 };
 
 static void prv_forward_init(void) {
-  for (int i = 0; i < FORWARD_SERVICES_MAX; i++) {
-    struct pbl_bt_gattc_service *svc = &s_forward_services[i];
+  for (uint8_t c = 0; c < FORWARD_CONNS_MAX; c++) {
+    for (int i = 0; i < FORWARD_SERVICES_MAX; i++) {
+      struct pbl_bt_gattc_service *svc = &s_forward_conns[c].services[i];
 
-    if (svc->chrs != nullptr) {
-      continue;
+      if (svc->chrs != nullptr) {
+        continue;
+      }
+      *svc = (struct pbl_bt_gattc_service){
+        .svc_uuid = &s_forward_svc_uuid.u,
+        .chr_uuids = s_forward_chr_uuids,
+        .notifying_chrs = 1U << PBL_PP_GATT_CHARACTERISTIC_DATA,
+        .num_chrs = PBL_PP_GATT_CHARACTERISTIC_NUM,
+        .instance = i,
+        .chrs = s_forward_conns[c].chrs[i],
+      };
     }
-    *svc = (struct pbl_bt_gattc_service){
-      .svc_uuid = &s_forward_svc_uuid.u,
-      .chr_uuids = s_forward_chr_uuids,
-      .notifying_chrs = 1U << PBL_PP_GATT_CHARACTERISTIC_DATA,
-      .num_chrs = PBL_PP_GATT_CHARACTERISTIC_NUM,
-      .instance = i,
-      .chrs = s_forward_chrs[i],
-    };
   }
 }
 
-static void prv_forward_discover(uint8_t instance) {
-  struct pbl_bt_gattc_service *svc = &s_forward_services[instance];
+static void prv_forward_discover(uint8_t conn_idx, uint8_t instance) {
+  struct pbl_bt_gattc_service *svc = &s_forward_conns[conn_idx].services[instance];
 
-  const int rc = pbl_bt_gattc_service_start(svc, s_forward_conn_handle, &s_forward_cb);
+  const int rc =
+      pbl_bt_gattc_service_start(svc, s_forward_conns[conn_idx].conn_handle, &s_forward_cb);
   if (rc != 0 && rc != -EALREADY) {
     PBL_LOG_ERR("Could not look for PPoGATT service %u (%d)", instance, rc);
   }
 }
 
-static void prv_forward_stop(void) {
-  ++s_forward_generation;
+static void prv_forward_stop_conn(uint8_t conn_idx) {
+  ++s_forward_conns[conn_idx].generation;
   prv_forward_init();
   for (int i = 0; i < FORWARD_SERVICES_MAX; i++) {
-    pbl_bt_gattc_service_stop(&s_forward_services[i]);
+    pbl_bt_gattc_service_stop(&s_forward_conns[conn_idx].services[i]);
+  }
+}
+
+static void prv_forward_stop_all(void) {
+  for (uint8_t c = 0; c < FORWARD_CONNS_MAX; c++) {
+    prv_forward_stop_conn(c);
+    s_forward_conns[c].active = false;
   }
 }
 
 void pbl_pp_gatt_discover(uint16_t conn_handle) {
   PBL_ASSERTN(pbl_pp_main_is_current());
-  prv_forward_stop();
-  s_forward_conn_handle = conn_handle;
-  prv_forward_discover(0);
+  const uint8_t conn_idx = prv_alloc_forward_conn_idx(conn_handle);
+  prv_forward_stop_conn(conn_idx);
+  s_forward_conns[conn_idx].conn_handle = conn_handle;
+  s_forward_conns[conn_idx].active = true;
+  s_forward_conns[conn_idx].rediscovery_requested = false;
+  prv_forward_discover(conn_idx, 0);
 }
 
-static void prv_forward_restart(void) {
-  pbl_pp_gatt_invalidate_all_references();
-  prv_forward_stop();
-  prv_forward_discover(0);
+static void prv_forward_restart(uint8_t conn_idx) {
+  prv_lock();
+  {
+    PPoGATTClient *client = s_ppogatt_head;
+    while (client) {
+      PPoGATTClient *next = (PPoGATTClient *)client->node.next;
+      if (client->role == PPoGATTRoleForward && client->fwd.conn_idx == conn_idx) {
+        prv_delete_client(client, true /* is_disconnected */, DeleteReason_InvalidateAllReferences);
+      }
+      client = next;
+    }
+  }
+  prv_unlock();
+  prv_forward_stop_conn(conn_idx);
+  prv_forward_discover(conn_idx, 0);
 }
 
-void pbl_pp_gatt_handle_services_changed(void) {
-  PBL_ASSERTN(pbl_pp_main_is_current());
+static void prv_rediscover_conn(uint8_t conn_idx) {
   // A service that is where it was keeps its session. One that is not there is still looked for,
   // up to the first that never was: the one before it is found first.
   for (int i = 0; i < FORWARD_SERVICES_MAX; i++) {
-    if (pbl_bt_gattc_service_rediscover(&s_forward_services[i]) == -ENOTCONN) {
+    if (pbl_bt_gattc_service_rediscover(&s_forward_conns[conn_idx].services[i]) == -ENOTCONN) {
       break;
     }
   }
 }
 
+void pbl_pp_gatt_handle_services_changed_for(uint16_t conn_handle) {
+  PBL_ASSERTN(pbl_pp_main_is_current());
+  const int conn_idx = prv_find_forward_conn_idx(conn_handle);
+  if (conn_idx >= 0) {
+    prv_rediscover_conn((uint8_t)conn_idx);
+  }
+}
+
+void pbl_pp_gatt_handle_services_changed(void) {
+  PBL_ASSERTN(pbl_pp_main_is_current());
+  bool any_active = false;
+  for (uint8_t c = 0; c < FORWARD_CONNS_MAX; c++) {
+    if (s_forward_conns[c].active) {
+      any_active = true;
+      prv_rediscover_conn(c);
+    }
+  }
+  if (!any_active) {
+    prv_rediscover_conn(0);
+  }
+}
+
 static bool prv_forward_notify_rx(uint16_t conn_handle, uint16_t attr_handle, struct os_mbuf *om) {
-  for (int i = 0; i < FORWARD_SERVICES_MAX; i++) {
-    if (pbl_bt_gattc_service_notify_rx(&s_forward_services[i], conn_handle, attr_handle, om)) {
-      return true;
+  for (uint8_t c = 0; c < FORWARD_CONNS_MAX; c++) {
+    for (int i = 0; i < FORWARD_SERVICES_MAX; i++) {
+      if (pbl_bt_gattc_service_notify_rx(&s_forward_conns[c].services[i], conn_handle, attr_handle,
+                                         om)) {
+        return true;
+      }
     }
   }
   return false;
@@ -1621,7 +1815,8 @@ static int prv_write_packet(PPoGATTClient *client, const PPoGATTPacket *packet, 
   } else
 #endif
   {
-    struct pbl_bt_gattc_service *svc = &s_forward_services[client->fwd.instance];
+    struct pbl_bt_gattc_service *svc =
+        &s_forward_conns[client->fwd.conn_idx].services[client->fwd.instance];
     // If the connection goes away meanwhile, NimBLE fails the conn_handle lookup.
     prv_unlock();
     // On -ENOMEM usually nothing was sent. Rarely, the first ACL fragments of a PDU that spans
@@ -1750,9 +1945,38 @@ static const struct pbl_pp_transport s_transport = {
 
 // -------------------------------------------------------------------------------------------------
 
+void pbl_pp_gatt_disconnect(uint16_t conn_handle) {
+  bool self_initiated_disconnect = false;
+  const int conn_idx = prv_find_forward_conn_idx(conn_handle);
+  if (conn_idx >= 0) {
+    prv_forward_stop_conn((uint8_t)conn_idx);
+    s_forward_conns[conn_idx].active = false;
+    s_forward_conns[conn_idx].rediscovery_requested = false;
+  }
+
+  prv_lock();
+  {
+    PPoGATTClient *client = s_ppogatt_head;
+    while (client) {
+      PPoGATTClient *next = (PPoGATTClient *)client->node.next;
+      if (prv_get_conn_handle(client) == conn_handle) {
+        self_initiated_disconnect = self_initiated_disconnect || client->disconnect_requested;
+        prv_delete_client(client, true /* is_disconnected */, DeleteReason_DestroyCalled);
+      }
+      client = next;
+    }
+    prv_set_reversed_active(conn_handle, false);
+  }
+  prv_unlock();
+
+  if (!self_initiated_disconnect && !s_ppogatt_head) {
+    pbl_pp_gatt_reset_disconnect_counter();
+  }
+}
+
 void pbl_pp_gatt_destroy(void) {
   bool self_initiated_disconnect = false;
-  prv_forward_stop();
+  prv_forward_stop_all();
   prv_lock();
   {
     PPoGATTClient *client = s_ppogatt_head;
@@ -1762,7 +1986,11 @@ void pbl_pp_gatt_destroy(void) {
       prv_delete_client(client, true /* is_disconnected */, DeleteReason_DestroyCalled);
       client = next;
     }
-    s_rediscovery_requested_this_connection = false;
+    for (uint8_t c = 0; c < FORWARD_CONNS_MAX; c++) {
+      s_forward_conns[c].rediscovery_requested = false;
+      s_reversed_active_handles[c] = BLE_HS_CONN_HANDLE_NONE;
+    }
+    s_reversed_handles_initialized = true;
   }
   prv_unlock();
 
@@ -1772,6 +2000,27 @@ void pbl_pp_gatt_destroy(void) {
   if (!self_initiated_disconnect) {
     pbl_pp_gatt_reset_disconnect_counter();
   }
+}
+
+bool ppogatt_get_peer_addr_for_session(const struct pbl_pp_session *session, ble_addr_t *addr_out) {
+  if (!session || !addr_out) {
+    return false;
+  }
+  prv_lock();
+  for (PPoGATTClient *client = s_ppogatt_head; client;
+       client = (PPoGATTClient *)client->node.next) {
+    if (client->session == session) {
+      struct ble_gap_conn_desc desc;
+      const bool found = ble_gap_conn_find(prv_get_conn_handle(client), &desc) == 0;
+      if (found) {
+        *addr_out = desc.peer_id_addr;
+      }
+      prv_unlock();
+      return found;
+    }
+  }
+  prv_unlock();
+  return false;
 }
 
 // -------------------------------------------------------------------------------------------------
